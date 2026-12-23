@@ -45,7 +45,7 @@ Bonds, rings, every element, common groups, brackets, orbitals and shapes, with 
 <td width="50%" valign="top">
 <img src="docs/images/peptide.png" alt="The amino acid picker and the tripeptide Ser-His-Asp">
 <h3>Amino acids and peptides</h3>
-Side chains, residues and complete peptides, with protonation states at pH 7.
+Side chains, residues and complete peptides, linear or cyclic (head to tail), with protonation states at pH 7.
 </td>
 </tr>
 <tr>

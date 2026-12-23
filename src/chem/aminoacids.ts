@@ -2,7 +2,7 @@
 // forms are built from templates: side chain on a backbone stub, residue in a chain (stubs on N and
 // C), free amino acid, zwitterion. "pH 7" charges Asp, Glu, Lys and Arg side chains.
 
-import type { Doc } from "../model/types";
+import type { Atom, Doc } from "../model/types";
 import { Index } from "../model/doc";
 import { fromMolblock } from "./molfile";
 import { rdkit } from "./rdkit";
@@ -158,16 +158,81 @@ export async function insertPeptide(doc: Doc, seq: AminoAcid[], termini: Termini
   mol.set_new_coords(true);
   const block = mol.get_molblock(JSON.stringify({ kekulize: true }));
   mol.delete();
+  const caption = (termini === "capped" ? "Ac-" : "") + sequenceText(seq) + (termini === "capped" ? "-NH_2" : "");
+  return place(doc, block, caption, (mine) => {
+    // lay the backbone out horizontally: turn so the first and last backbone atoms are level
+    const ends = [mine[termini === "capped" ? 3 : termini === "stubs" ? 1 : 0], mine[mine.length - 1]];
+    const ang = Math.atan2(ends[1].y - ends[0].y, ends[1].x - ends[0].x);
+    const c = Math.cos(-ang), sn = Math.sin(-ang);
+    for (const a of mine) [a.x, a.y] = [a.x * c - a.y * sn, a.x * sn + a.y * c];
+  });
+}
+
+/** SMILES of the ring made by joining the last residue's C=O to the first residue's N (head to tail). */
+export function cyclicPeptideSmiles(seq: AminoAcid[], ph7: boolean): string {
+  if (seq.length < 2) return "";
+  return seq.map((aa) => unit(aa, ph7)).join("").replace(/^N/, "N%90").replace(/C\(=O\)$/, "C%90(=O)");
+}
+
+/** The ring of a cyclic peptide as a regular polygon, N to C clockwise, with every C=O pointing out (molfile, in Å). */
+function ringTemplate(n: number): string {
+  const size = 3 * n, bond = 1.5, r = bond / 2 / Math.sin(Math.PI / size);
+  const at: { el: string; x: number; y: number }[] = [], bonds: string[] = [];
+  const num = (v: number) => v.toFixed(4).padStart(10), int = (v: number) => String(v).padStart(3);
+  for (let i = 0; i < size; i++) {
+    const t = Math.PI / 2 - (2 * Math.PI * i) / size;
+    at.push({ el: i % 3 ? "C" : "N", x: r * Math.cos(t), y: r * Math.sin(t) });
+    bonds.push(int(i + 1) + int(((i + 1) % size) + 1) + "  1  0");
+  }
+  for (let i = 2; i < size; i += 3) {
+    const k = (r + bond) / r;
+    at.push({ el: "O", x: at[i].x * k, y: at[i].y * k });
+    bonds.push(int(i + 1) + int(at.length) + "  2  0");
+  }
+  return ["", "  mechdraw", "", `${int(at.length)}${int(bonds.length)}  0  0  0  0  0  0  0  0999 V2000`,
+    ...at.map((a) => `${num(a.x)}${num(a.y)}${num(0)} ${a.el}   0  0  0  0  0  0  0  0  0  0  0  0`), ...bonds, "M  END", ""].join("\n");
+}
+
+/** Turn each side chain about its alpha carbon until it points straight out of the ring. Atoms are in SMILES order. */
+function pointOutward(mine: Atom[], seq: AminoAcid[], ph7: boolean): void {
+  const count = (smi: string) => smi.match(/\[[^\]]+\]|Cl|Br|[BCNOPSFIbcnops]/g)?.length ?? 0;
+  const mean = (atoms: Atom[]) => ({ x: atoms.reduce((t, a) => t + a.x, 0) / atoms.length, y: atoms.reduce((t, a) => t + a.y, 0) / atoms.length });
+  const units = seq.map((aa) => count(unit(aa, ph7)));
+  const starts = units.map((_, i) => units.slice(0, i).reduce((t, n) => t + n, 0));
+  const centre = mean(starts.map((i) => mine[i]));
+  seq.forEach((aa, i) => {
+    if (aa.three === "Pro" || aa.three === "Gly") return;
+    const ca = mine[starts[i] + 1], side = mine.slice(starts[i] + 2, starts[i] + units[i] - 2);
+    const to = mean(side);
+    const t = Math.atan2(ca.y - centre.y, ca.x - centre.x) - Math.atan2(to.y - ca.y, to.x - ca.x), c = Math.cos(t), n = Math.sin(t);
+    for (const a of side) { const x = a.x - ca.x, y = a.y - ca.y; a.x = ca.x + x * c - y * n; a.y = ca.y + x * n + y * c; }
+  });
+}
+
+/** Add a head-to-tail cyclic peptide to the drawing, to the right of what is there, captioned cyclo(…). */
+export async function insertCyclicPeptide(doc: Doc, seq: AminoAcid[], ph7: boolean): Promise<number[]> {
+  if (seq.length < 2) throw new Error("A cyclic peptide needs at least two amino acids");
+  const m = await rdkit();
+  const mol = m.get_mol(cyclicPeptideSmiles(seq, ph7));
+  if (!mol) throw new Error("Could not build this peptide");
+  // the ring is laid out as a clean polygon and RDKit fits the side chains (and their wedges) around it
+  const ring = m.get_mol(ringTemplate(seq.length));
+  const placed = ring && mol.generate_aligned_coords(ring, JSON.stringify({ useCoordGen: false, acceptFailure: false }));
+  ring?.delete();
+  if (!placed) mol.set_new_coords(true);
+  const block = mol.get_molblock(JSON.stringify({ kekulize: true }));
+  mol.delete();
+  return place(doc, block, `cyclo(${sequenceText(seq)})`, placed ? (mine) => pointOutward(mine, seq, ph7) : undefined);
+}
+
+/** Put a laid-out peptide to the right of the drawing with its caption underneath. */
+function place(doc: Doc, block: string, caption: string, turn?: (mine: Atom[]) => void): number[] {
   const x0 = doc.atoms.length ? Math.max(...doc.atoms.map((a) => a.x)) + 2 : 0;
   const y0 = doc.atoms.length ? doc.atoms.reduce((s, a) => s + a.y, 0) / doc.atoms.length : 0;
   const before = new Set(doc.atoms.map((a) => a.id));
   fromMolblock(block, doc);
   const mine = doc.atoms.filter((a) => !before.has(a.id));
-  // lay the backbone out horizontally: turn so the first and last backbone atoms are level
-  const ends = [mine[termini === "capped" ? 3 : termini === "stubs" ? 1 : 0], mine[mine.length - 1]];
-  const ang = Math.atan2(ends[1].y - ends[0].y, ends[1].x - ends[0].x);
-  const c = Math.cos(-ang), sn = Math.sin(-ang);
-  for (const a of mine) [a.x, a.y] = [a.x * c - a.y * sn, a.x * sn + a.y * c];
+  turn?.(mine);
   const minX = Math.min(...mine.map((a) => a.x)), maxY = Math.max(...mine.map((a) => a.y));
   const cy = mine.reduce((s, a) => s + a.y, 0) / mine.length;
   for (const a of mine) {
@@ -176,6 +241,6 @@ export async function insertPeptide(doc: Doc, seq: AminoAcid[], termini: Termini
     if (a.el === "*" || a.label === "R" || a.label === "*") Object.assign(a, { el: "*", stub: true, noCheck: true, label: undefined });
   }
   const xs = mine.map((a) => a.x);
-  doc.texts.push({ id: doc.nextId++, x: (Math.min(...xs) + Math.max(...xs)) / 2, y: maxY - cy + y0 + 1.3, text: (termini === "capped" ? "Ac-" : "") + sequenceText(seq) + (termini === "capped" ? "-NH_2" : ""), align: "center" });
+  doc.texts.push({ id: doc.nextId++, x: (Math.min(...xs) + Math.max(...xs)) / 2, y: maxY - cy + y0 + 1.3, text: caption, align: "center" });
   return mine.map((a) => a.id);
 }

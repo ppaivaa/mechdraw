@@ -876,12 +876,13 @@ async function insertAnything(q: string): Promise<boolean> {
 let aaForm: import("./chem/aminoacids").AAForm | "peptide" = "side";
 let pepText = "";
 let pepTermini: import("./chem/aminoacids").Termini = "zwitterion";
+let pepCyclic = false;
 let aaPH7 = true;
 
 /** Floating picker: choose the form, then click amino acids to add them. Stays open for more. */
 async function aminoPicker(anchor: HTMLElement) {
   document.querySelector(".aa-picker")?.remove();
-  const { AMINO_ACIDS, insertAminoAcid, insertPeptide, parseSequence } = await import("./chem/aminoacids");
+  const { AMINO_ACIDS, insertAminoAcid, insertPeptide, insertCyclicPeptide, parseSequence } = await import("./chem/aminoacids");
   const el = document.createElement("div");
   el.className = "aa-picker";
   const forms: [typeof aaForm, string, string][] = [
@@ -897,9 +898,10 @@ async function aminoPicker(anchor: HTMLElement) {
     <div class="aa-pep"${aaForm === "peptide" ? "" : " hidden"}>
       <input name="seq" spellcheck="false" autocomplete="off" placeholder="Click amino acids below, or type SHD or Ser-His-Asp" value="${esc(pepText)}">
       <button class="back" title="Remove the last residue">⌫</button>
-      <select name="term" title="Ends of the chain">
+      <select name="term" title="Ends of the chain"${pepCyclic ? " disabled" : ""}>
         ${([["free", "H₂N…COOH"], ["zwitterion", "H₃N⁺…COO⁻"], ["stubs", "~ in a protein ~"], ["capped", "Ac…NH₂"]] as const).map(([v, l]) => `<option value="${v}"${v === pepTermini ? " selected" : ""}>${l}</option>`).join("")}
       </select>
+      <label class="check" title="Join the last amino acid to the first, so the chain has no ends"><input type="checkbox" name="cyclic"${pepCyclic ? " checked" : ""}> Cyclic</label>
       <button class="add primary">Add peptide</button>
     </div>
     ${kinds.map(([k, l]) => `<div class="aa-group"><span>${l}</span><div class="aa-grid">${AMINO_ACIDS.filter((a) => a.kind === k).map((a) => `<button class="aa ${a.kind}" data-aa="${a.three}" title="${esc(a.name)}"><b>${a.three}</b><small>${a.one}</small></button>`).join("")}</div></div>`).join("")}
@@ -924,6 +926,8 @@ async function aminoPicker(anchor: HTMLElement) {
     aaForm = b.dataset.f as typeof aaForm;
     el.querySelectorAll("[data-f]").forEach((x) => x.classList.toggle("on", x === b));
     pep.hidden = aaForm !== "peptide";
+    // the peptide row makes the picker taller: keep its foot on screen
+    el.style.top = Math.max(8, Math.min(el.offsetTop, window.innerHeight - el.offsetHeight - 8)) + "px";
     if (!pep.hidden) seqIn.focus();
   }));
   const tidy = () => {
@@ -936,13 +940,18 @@ async function aminoPicker(anchor: HTMLElement) {
     pepText = seqIn.value = seq.slice(0, -1).map((a) => a.three).join("-");
   });
   pep.querySelector<HTMLSelectElement>("[name=term]")!.addEventListener("change", (e) => (pepTermini = (e.target as HTMLSelectElement).value as typeof pepTermini));
+  pep.querySelector<HTMLInputElement>("[name=cyclic]")!.addEventListener("change", (e) => {
+    pepCyclic = (e.target as HTMLInputElement).checked;
+    pep.querySelector<HTMLSelectElement>("[name=term]")!.disabled = pepCyclic;
+  });
   const addPeptide = async () => {
     const { seq, bad } = parseSequence(seqIn.value);
     if (bad.length) return toast(`Not an amino acid: ${bad.join(", ")}`);
     if (!seq.length) return toast("Click amino acids to build the chain first");
+    if (pepCyclic && seq.length < 2) return toast("A cyclic peptide needs at least two amino acids");
     try {
       ed.history.push(ed.doc);
-      const ids = await insertPeptide(ed.doc, seq, pepTermini, aaPH7);
+      const ids = await (pepCyclic ? insertCyclicPeptide(ed.doc, seq, aaPH7) : insertPeptide(ed.doc, seq, pepTermini, aaPH7));
       ed.afterDocChange();
       ed.selectAtoms(ids);
       ed.fitView();
