@@ -1,16 +1,12 @@
 # Builds the Windows installer (.exe) and the Linux packages (.AppImage, .deb), then installs and starts
-# each one to check that it opens a drawing. It runs after every merge to main,
-# from the Actions tab, for tags like v0.1.0, and on pull requests that change the app shell or these builds.
+# each one to check that it opens a drawing. It runs only from the
+# Actions tab and for tags like v0.1.0: while the app is being tested, merges to main build just the Mac app.
+# Run it on main before a release, which needs Mac, Windows and Linux builds of the same commit.
 name: Windows and Linux app
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
-    # text and tests don't change the app
-    paths-ignore: ["**.md", "docs/**", "tests/**"]
-  pull_request:
-    paths: ["src-tauri/**", "scripts/smoke-*", ".github/workflows/windows-linux-app.yml"]
 permissions:
   contents: read
 # a newer merge or push replaces a build that is still running
