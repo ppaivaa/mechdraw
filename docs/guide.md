@@ -12,9 +12,9 @@ Reference for all features and keyboard shortcuts. On Windows and Linux, use Ctr
 
 ## Mechanisms
 
-- **Curved arrows**: drag from a bond, an atom (lone pair) or empty space to where the electrons go; full heads for electron pairs, fishhooks for single electrons. Arrows stay attached to their atoms and bonds when molecules move. Select one and drag the blue dot to bend it; hover it and press `F` to bend the other way, `R` to reverse, `1`/`2` for half/full head.
+- **Curved arrows**: drag from a bond, an atom (lone pair) or empty space to where the electrons go; full heads for electron pairs, fishhooks for single electrons. Arrows stay attached to their atoms and bonds when molecules move. From OH, SH or NH an arrow starts at the H when it goes to that side (the electrons of the bond to H); choose the other letter under *Starts at* in the panel, or drag the start onto it. Select one and drag the blue dot to bend it; hover it and press `F` to bend the other way, `R` to reverse, `1`/`2` for half/full head.
 - **Residues**: Ser, Thr, Cys, Tyr, His (three protonation states), Lys, Asp, Glu, Arg, Asn, Gln, Met, Phe, Trp, Ala and backbone N–H / C=O, drawn as real side chains on a wavy backbone stub. Click to place, or drag to point the side chain. The residue name is the stub's label: hover it and press Enter to change it (`Ser_nuc`, `His^41`, `Lys_{91}`).
-- **Catalytic cycles**: select the intermediates and press the cycle button. They are placed around a circle, clockwise from the top, and joined by thick grey arcs with gaps at each station. Arcs can be made thicker, thinner, longer or shorter, recoloured, or have their heads removed from the right-click menu.
+- **Catalytic cycles**: select the intermediates and press the cycle button. They are placed around a circle, clockwise from the top, and joined by thick grey arcs with gaps at each station. Arcs can be made thicker, thinner, longer or shorter, recoloured, or have their heads removed from the right-click menu. *Reverse direction* in the panel turns an arrow round in its place.
 - Dashed lines for stage dividers, captions with a grey pill or box behind them (TURN-OVER), H-bonds (dotted bond tool) and the curved arrow tool with free ends for substrates going in and products coming out.
 
 ## Editing like ChemDraw

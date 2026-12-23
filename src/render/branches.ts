@@ -46,8 +46,8 @@ export function arcBranches(a: Arc): Branch[] {
   const span = norm(a.a1 - a.a0), both = a.side === "both", f = a.sideFlip ? -1 : 1;
   const size = Math.min(a.r * span * 0.3, 1.6);
   const at = (kind: "in" | "out", where: number, face: number) => {
-    const t = a.a0 + span * where, c = Math.cos(t), s = Math.sin(t);
-    return branch(kind, arcPoint(a, t), { x: -s, y: c }, { x: c * face, y: s * face }, size);
+    const t = a.a0 + span * (a.rev ? 1 - where : where), c = Math.cos(t), s = Math.sin(t);
+    return branch(kind, arcPoint(a, t), a.rev ? { x: s, y: -c } : { x: -s, y: c }, { x: c * face, y: s * face }, size);
   };
   const out: Branch[] = [];
   if (a.side !== "out") out.push(at("in", both ? 0.4 : 0.45, f));

@@ -2,8 +2,8 @@ import type { Arc, Arrow, Atom, Bond, CurvedArrow, Doc, TextBox } from "../model
 import { Index } from "../model/doc";
 import { atomicNumber } from "../model/elements";
 import { parseMarkup, type Span } from "../chem/labels";
-import { atomSpans, hasLabel, labelDir, onWhite, textBoxBounds } from "../render/svg";
-import { curveGeom } from "../render/curves";
+import { atomSpans, hasLabel, labelBoxes, labelDir, onWhite, textBoxBounds } from "../render/svg";
+import { curveGeom, type LabelBox } from "../render/curves";
 import { arcBranches, arrowBranches, branchStroke } from "../render/branches";
 import { measure } from "../render/text";
 
@@ -191,11 +191,8 @@ function bezierAttrs(w: Writer, pts: { x: number; y: number }[]) {
   return pts.map((p) => w.p(p.x, p.y)).join(" ");
 }
 
-function writeCurve(w: Writer, idx: Index, k: CurvedArrow) {
-  const g = curveGeom(idx, k, (id) => {
-    const a = idx.atom.get(id);
-    return !!a && hasLabel(idx, a);
-  });
+function writeCurve(w: Writer, idx: Index, k: CurvedArrow, boxes: Map<number, LabelBox>) {
+  const g = curveGeom(idx, k, (id) => boxes.get(id));
   if (!g) return "";
   const cp = bezierAttrs(w, [g.p0, g.p0, g.c1, g.c2, g.p3, g.p3]);
   const lw = w.doc.style.arrowWidth * (k.s ?? 1);
@@ -228,7 +225,7 @@ function writeArc(w: Writer, a: Arc) {
     pts.push(inH, p, outH);
   }
   const lw = a.w ?? w.doc.style.arrowWidth * 5;
-  const head = a.head !== false ? `ArrowheadHead="Full" ${HEAD}` : "";
+  const head = a.head !== false ? `${a.rev ? "ArrowheadTail" : "ArrowheadHead"}="Full" ${HEAD}` : "";
   return `<curve id="${w.next()}" CurvePoints="${bezierAttrs(w, pts)}" FillType="None" LineWidth="${f(lw)}" ${head}${w.color(a.color ?? "#808080")}/>`;
 }
 
@@ -296,7 +293,8 @@ export function writeCDXML(doc: Doc): string {
     body.push(writeArrow(w, { id: 0, x1: A.x, y1: A.y, x2: B.x, y2: B.y, kind: "line", dash: true, color: b.color }));
   }
   for (const a of doc.arrows) body.push(writeArrow(w, a), ...writeBranches(w, a));
-  for (const k of doc.curves ?? []) body.push(writeCurve(w, idx, k));
+  const boxes = doc.curves?.length ? labelBoxes(doc, idx) : new Map<number, LabelBox>();
+  for (const k of doc.curves ?? []) body.push(writeCurve(w, idx, k, boxes));
   const table = ["#FFFFFF", "#000000", ...w.colors]
     .map((h) => `<color r="${c4(h, 1)}" g="${c4(h, 3)}" b="${c4(h, 5)}"/>`)
     .join("");

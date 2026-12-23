@@ -1,5 +1,5 @@
 // Copying a figure for other apps. The Mac app puts a PDF (sharp at any size) and a PNG on the
-// clipboard; elsewhere the figure goes out as a PNG through the browser's clipboard.
+// clipboard; elsewhere the figure goes out as a PNG through the browser's clipboard. And reading text back.
 
 import { isTauri } from "./files";
 import { svgToPDF } from "./pdf";
@@ -25,4 +25,20 @@ export async function copyFigure(svg: string): Promise<void> {
   }
   const png = svgToPNG(svg, DPI, true).then((b) => new Blob([b as BlobPart], { type: "image/png" }));
   await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+}
+
+/**
+ * Text on the clipboard, or "" when there is none or it can't be read. The Mac app asks macOS itself:
+ * the web view's own clipboard shows a "Paste" button to click before it hands over the text.
+ */
+export async function readClipboardText(): Promise<string> {
+  try {
+    if (isTauri && IS_MAC) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<string>("clipboard_text");
+    }
+    return await navigator.clipboard.readText();
+  } catch {
+    return "";
+  }
 }

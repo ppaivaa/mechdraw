@@ -1,6 +1,6 @@
 import type { Arc, Arrow, Atom, Bond, CurvedArrow, Doc, Highlight, RingFill, RingMark, StyleSpec, TextBox } from "../model/types";
 import { arcBranches, arrowBranches, branchStroke, type Branch } from "./branches";
-import { curveGeom, norm } from "./curves";
+import { curveGeom, inBonds, norm, type LabelBox } from "./curves";
 import { Index } from "../model/doc";
 import { atomInfo } from "../model/valence";
 import { elementColour } from "../model/elements";
@@ -22,7 +22,7 @@ export interface Rendered {
   /** Drawing bounds in points. */
   bbox: Box;
   /** Label boxes in points, per atom id. */
-  labels: Map<number, Box>;
+  labels: Map<number, LabelBox>;
 }
 
 interface Ctx {
@@ -30,7 +30,7 @@ interface Ctx {
   idx: Index;
   st: StyleSpec;
   L: number; // points per bond-length unit
-  labels: Map<number, Box>;
+  labels: Map<number, LabelBox>;
   parts: string[];
   bbox: Box;
   /** Hybrid bonds whose delocalisation a ring circle or arc already shows: drawn as single lines. */
@@ -115,7 +115,7 @@ interface LabelLayout {
   runs: Run[];
   ox: number;
   oy: number;
-  box: Box;
+  box: LabelBox;
 }
 
 /** A label's own bold / italic / underline, on top of any markup inside it. */
@@ -144,13 +144,25 @@ function layoutAtomLabel(c: Ctx, a: Atom): LabelLayout {
   const ox = px - cx;
   const oy = py + size * 0.36; // baseline so capitals sit centred on the atom
   const m = st.labelMargin;
-  const box: Box = { x0: ox - m * 0.6, y0: py - size * 0.42 - m, x1: ox + width + m * 0.6, y1: py + size * 0.42 + m };
+  const box: LabelBox = { x0: ox - m * 0.6, y0: py - size * 0.42 - m, x1: ox + width + m * 0.6, y1: py + size * 0.42 + m };
   // subscripts hang lower
   if (runs.some((r) => r.dy > 0)) box.y1 += size * 0.12;
   // keep the anchor character's own box tight for bond clipping on the near side
   box.x0 = Math.min(box.x0, ox + ax0 - m);
   box.x1 = Math.max(box.x1, ox + ax1 + m);
+  // the letters curved arrows start from: the atom's own, and its H
+  const letter = (x0: number, x1: number): Box => ({ x0: ox + x0, y0: py - size * 0.36, x1: ox + x1, y1: py + size * 0.36 });
+  box.atom = letter(ax0, ax1);
+  const h = a.label || a.el === "H" ? undefined : runs.find((r) => r.text === "H");
+  if (h) { box.h = letter(h.x, h.x + h.w); box.hCount = atomInfo(c.idx, a).h; }
   return { runs, ox, oy, box };
+}
+
+/** The label boxes of a drawing in bond units, per atom id. */
+export function labelBoxes(doc: Doc, idx = new Index(doc)): Map<number, LabelBox> {
+  const L = doc.style.bondLength;
+  const c: Ctx = { doc, idx, st: doc.style, L, labels: new Map(), parts: [], bbox: { x0: 0, y0: 0, x1: 0, y1: 0 } };
+  return new Map(doc.atoms.filter((a) => hasLabel(idx, a)).map((a) => [a.id, inBonds(layoutAtomLabel(c, a).box, L)!]));
 }
 
 /** Portion [t0, t1] of segment p->q that lies outside box `b` from each end (Liang–Barsky). */
@@ -603,10 +615,7 @@ function curveHead(x: number, y: number, dx: number, dy: number, hl: number, col
 }
 
 function drawCurve(c: Ctx, k: CurvedArrow) {
-  const g = curveGeom(c.idx, k, (id) => {
-    const b = c.labels.get(id);
-    return b && { x0: b.x0 / c.L, y0: b.y0 / c.L, x1: b.x1 / c.L, y1: b.y1 / c.L };
-  });
+  const g = curveGeom(c.idx, k, (id) => inBonds(c.labels.get(id), c.L));
   if (!g) return;
   const { st, L } = c;
   const col = k.color ?? "#000000";
@@ -633,14 +642,14 @@ function drawArc(c: Ctx, a: Arc) {
   const hl = w * 3.2, hw = w * 1.7;
   // shorten the arc under the head
   const headAng = a.head !== false ? hl / r : 0;
-  const e = a.a0 + span - headAng * 0.75;
+  const s = a.a0 + (a.rev ? headAng * 0.75 : 0), e = a.a0 + span - (a.rev ? 0 : headAng * 0.75);
   const pt = (t: number) => `${fmt(a.x * L + r * Math.cos(t))} ${fmt(a.y * L + r * Math.sin(t))}`;
-  c.parts.push(`<path d="M${pt(a.a0)} A${fmt(r)} ${fmt(r)} 0 ${span - headAng > Math.PI ? 1 : 0} 1 ${pt(e)}" stroke="${col}" stroke-width="${fmt(w)}" fill="none" stroke-linecap="round"/>`);
+  c.parts.push(`<path d="M${pt(s)} A${fmt(r)} ${fmt(r)} 0 ${span - headAng > Math.PI ? 1 : 0} 1 ${pt(e)}" stroke="${col}" stroke-width="${fmt(w)}" fill="none" stroke-linecap="round"/>`);
   if (a.head !== false) {
-    const tip = a.a0 + span;
+    const tip = a.rev ? a.a0 : a.a0 + span;
     const tx = a.x * L + r * Math.cos(tip), ty = a.y * L + r * Math.sin(tip);
     // direction of travel at the tip, bent slightly to follow the circle
-    const back = tip - headAng;
+    const back = a.rev ? tip + headAng : tip - headAng;
     const bx = a.x * L + r * Math.cos(back), by = a.y * L + r * Math.sin(back);
     const ux = tx - bx, uy = ty - by, ul = Math.hypot(ux, uy) || 1;
     const nx = -uy / ul, ny = ux / ul;

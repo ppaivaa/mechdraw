@@ -147,7 +147,7 @@ const cross = (a: Pt, b: Pt, c: Pt, d: Pt) => {
 function stepsIn(doc: Doc): { steps: Step[]; sides: Arrow[] } {
   const steps: Step[] = doc.arcs.filter((a) => a.head !== false).map((arc) => {
     const span = norm(arc.a1 - arc.a0);
-    const path = Array.from({ length: 13 }, (_, i) => arcPoint(arc, arc.a0 + (span * i) / 12));
+    const path = Array.from({ length: 13 }, (_, i) => arcPoint(arc, arc.a0 + (span * (arc.rev ? 12 - i : i)) / 12));
     return { tail: path[0], head: path[12], path, arc };
   });
   const sides: Arrow[] = [];

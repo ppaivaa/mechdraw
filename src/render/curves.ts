@@ -36,7 +36,47 @@ export function defaultBend(p: Pt, q: Pt): { cx: number; cy: number } {
 }
 
 /** A label's box, in bond units. */
-export interface LabelBox { x0: number; y0: number; x1: number; y1: number }
+export interface LabelBox extends Rect {
+  /** The atom's own letters, without margin. */
+  atom?: Rect;
+  /** The H next to them, without margin, and how many hydrogens it stands for. */
+  h?: Rect;
+  hCount?: number;
+}
+interface Rect { x0: number; y0: number; x1: number; y1: number }
+
+/** Label boxes as measured by the renderer (points) in bond units. */
+export function inBonds(b: LabelBox | undefined, L: number): LabelBox | undefined {
+  const k = (r: Rect): Rect => ({ x0: r.x0 / L, y0: r.y0 / L, x1: r.x1 / L, y1: r.y1 / L });
+  return b && { ...k(b), atom: b.atom && k(b.atom), h: b.h && k(b.h), hCount: b.hCount };
+}
+
+const middle = (r: Rect): Pt => ({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 });
+
+/**
+ * Whether an arrow end sits on the H of its atom's label. Unless chosen, an arrow leaves "OH", "SH" or
+ * "NH" from the H when it goes to that side: the electrons of the bond to H, as mechanisms are usually
+ * drawn. Groups with more hydrogens (NH2, H2O) use their lone pair, and heads point at the atom.
+ */
+export function endsOnH(a: Anchor, p: Pt, other: Pt, label: boolean | LabelBox | undefined, start: boolean): boolean {
+  if (a.kind !== "atom" || typeof label !== "object" || !label.h) return false;
+  if (a.h !== undefined) return a.h;
+  const side = Math.sign(middle(label.h).x - p.x), dx = other.x - p.x;
+  return start && label.hCount === 1 && dx * side > 0.3 * Math.hypot(dx, other.y - p.y);
+}
+
+/** Where an arrow meets one letter of a label: just off its edge toward `toward`, clear of the letters beside it. */
+function offLetter(letter: Rect, whole: Rect, round: boolean, toward: Pt): Pt {
+  const gap = 0.07, m = middle(letter);
+  const dx = toward.x - m.x, dy = toward.y - m.y, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+  const rx = (letter.x1 - letter.x0) / 2, ry = (letter.y1 - letter.y0) / 2;
+  const tx = rx / Math.max(1e-6, Math.abs(ux)), ty = ry / Math.max(1e-6, Math.abs(uy));
+  // the label's own box has a margin: only another letter reaches further than this
+  const beside = ux < 0 ? letter.x0 - whole.x0 > 0.2 : whole.x1 - letter.x1 > 0.2;
+  if (beside && tx <= ty) return { x: m.x, y: uy > 0 ? letter.y1 + gap : letter.y0 - gap };
+  const r = round ? 1 / Math.hypot(ux / rx, uy / ry) : Math.min(tx, ty);
+  return { x: m.x + ux * (r + gap), y: m.y + uy * (r + gap) };
+}
 
 /**
  * Pull an end point off its atom or bond toward the control point, so the arrow doesn't sit on the
@@ -73,8 +113,17 @@ export function curveGeom(idx: Index, c: CurvedArrow, labelled: (atomId: number)
   const P = anchorPoint(idx, c.from), Q = anchorPoint(idx, c.to);
   if (!P || !Q) return null;
   const cp = { x: (P.x + Q.x) / 2 + c.cx, y: (P.y + Q.y) / 2 + c.cy };
-  let p0 = trimEnd(c.from, P, cp, c.from.kind === "atom" ? labelled(c.from.id) ?? false : false);
-  let p3 = trimEnd(c.to, Q, cp, c.to.kind === "atom" ? labelled(c.to.id) ?? false : false);
+  const label = (a: Anchor) => (a.kind === "atom" ? labelled(a.id) ?? false : false);
+  const from = label(c.from), to = label(c.to);
+  let p0 = trimEnd(c.from, P, cp, from);
+  let p3 = trimEnd(c.to, Q, cp, to);
+  if (c.from.kind === "atom" && typeof from === "object") {
+    const a = idx.atom.get(c.from.id)!, onH = endsOnH(c.from, P, Q, from, true);
+    if (onH) p0 = offLetter(from.h!, from, false, cp);
+    // drawn lone pairs sit around the atom: the arrow stays outside them
+    else if (from.atom && !a.lonePairs) p0 = offLetter(from.atom, from, /^[OSCQ]$/.test(a.el), cp);
+  }
+  if (typeof to === "object" && endsOnH(c.to, Q, P, to, false)) p3 = offLetter(to.h!, to, false, cp);
   // A bond's electrons onto one of its own atoms (or an atom's onto its own bond): a short hop. Trimmed
   // toward the control point, both ends would land next to each other and draw a tight hook. Start on
   // the bond's side instead and finish past the atom, so the arrow reads as a clear arc.
@@ -132,6 +181,22 @@ export function curveDistance(g: CurveGeom, p: Pt): number {
 
 export function arcPoint(a: Arc, ang: number): Pt {
   return { x: a.x + a.r * Math.cos(ang), y: a.y + a.r * Math.sin(ang) };
+}
+
+/** Turn an arc's arrow round: the arc itself, and the space before it, stay where they are. */
+export function reverseArc(a: Arc): void {
+  a.rev = !a.rev || undefined;
+}
+
+/**
+ * Reversing used to swap the two angles, which drew the rest of the circle instead. Drawings saved
+ * like that get their arc back, reversed. Arcs of a cycle always have a0 < a1 otherwise.
+ */
+export function repairArc(a: Arc): void {
+  if (!a.slot || a.a1 >= a.a0) return;
+  a.slot.back -= a.a0 - a.a1;
+  [a.a0, a.a1] = [a.a1, a.a0];
+  reverseArc(a);
 }
 
 /** Distance from p to an arc (angles go from a0 to a1 in the positive, clockwise-on-screen sense). */

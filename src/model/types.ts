@@ -106,7 +106,8 @@ export type SideBranch = "in" | "out" | "both";
 
 /** What a curved arrow starts or ends on; arrows on atoms and bonds follow them when moved. */
 export type Anchor =
-  | { kind: "atom"; id: number }
+  /** `h`: on the H of the atom's label (the O–H electrons of "OH") or not (its lone pair); absent = worked out. */
+  | { kind: "atom"; id: number; h?: boolean }
   | { kind: "bond"; id: number }
   | { kind: "point"; x: number; y: number };
 
@@ -124,7 +125,7 @@ export interface CurvedArrow {
   s?: number;
 }
 
-/** A thick arc of a catalytic cycle, centred at (x, y), angles in radians, clockwise from +x. */
+/** A thick arc of a catalytic cycle, centred at (x, y), angles in radians, clockwise from +x, going clockwise from a0 to a1. */
 export interface Arc {
   id: number;
   x: number;
@@ -136,12 +137,14 @@ export interface Arc {
   /** Line width in points (defaults to 3 × the arrow width). */
   w?: number;
   head?: boolean;
+  /** The arrow points the other way, from a1 back to a0. */
+  rev?: boolean;
   /** A molecule joining (in) or leaving (out) the cycle at this step, drawn as a branch; with both, on opposite faces of the arc. */
   side?: SideBranch;
   /** Swap the faces: in from inside the circle. */
   sideFlip?: boolean;
   /**
-   * The space for the species this arc starts from: its size and how far before a0 its middle sits.
+   * The space for the species at this arc's a0 end (where it starts, unless reversed): its size and how far before a0 its middle sits.
    * Lengths are fractions of the radius, so it follows the cycle when that is moved or resized.
    */
   slot?: { w: number; h: number; back: number };
