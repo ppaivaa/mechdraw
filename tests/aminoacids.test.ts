@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { AMINO_ACIDS, aaSmiles, insertAminoAcid, insertPeptide, parseSequence, peptideSmiles, sequenceText } from "../src/chem/aminoacids";
+import { AMINO_ACIDS, aaSmiles, cyclicPeptideSmiles, insertAminoAcid, insertCyclicPeptide, insertPeptide, parseSequence, peptideSmiles, sequenceText } from "../src/chem/aminoacids";
 import { lookupName } from "../src/names/dictionary";
 import { rdkit, smilesOf } from "../src/chem/rdkit";
-import { emptyDoc } from "../src/model/doc";
+import { Index, emptyDoc } from "../src/model/doc";
 
 const key = async (smi: string) => {
   const m = await rdkit();
@@ -71,5 +71,25 @@ describe("peptides", () => {
     const m = await rdkit();
     const canon = (s: string) => { const mol = m.get_mol(s)!; const c = mol.get_smiles(); mol.delete(); return c; };
     expect(canon(smi)).toBe(canon("CC(=O)NCC(=O)N1CCC[C@H]1C(=O)N[C@@H](CO)C(N)=O"));
+  });
+  it("closes a peptide into a ring, last residue to first", async () => {
+    expect(await key(cyclicPeptideSmiles(parseSequence("GG").seq, false))).toBe(await key("O=C1CNC(=O)CN1"));
+    // the same ring whichever residue comes first, but not when read backwards
+    const ring = async (s: string) => key(cyclicPeptideSmiles(parseSequence(s).seq, false));
+    expect(await ring("PFA")).toBe(await ring("FAP"));
+    expect(await ring("PFA")).not.toBe(await ring("AFP"));
+    await expect(insertCyclicPeptide(emptyDoc(), parseSequence("G").seq, false)).rejects.toThrow(/at least two/);
+  });
+  it("draws cyclic peptides with every stereocentre right and no atoms on top of each other", async () => {
+    for (const s of ["GP", "PP", "ITPA", "RGDFK", "AVLSKF", "WPFGHKDE", "TWNFRKPPGLYK", "MCQEUO"]) for (const ph7 of [false, true]) {
+      const doc = emptyDoc(), { seq } = parseSequence(s);
+      await insertCyclicPeptide(doc, seq, ph7);
+      expect(await key(await smilesOf(doc)), s).toBe(await key(cyclicPeptideSmiles(seq, ph7)));
+      expect(doc.texts[0].text).toBe(`cyclo(${sequenceText(seq)})`);
+      const idx = new Index(doc);
+      let near = Infinity;
+      for (const a of doc.atoms) for (const b of doc.atoms) if (a.id < b.id && !idx.bondBetween(a.id, b.id)) near = Math.min(near, Math.hypot(a.x - b.x, a.y - b.y));
+      expect(near, s).toBeGreaterThan(0.5);
+    }
   });
 });
