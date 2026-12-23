@@ -1,14 +1,11 @@
-# Builds the Mac app (.dmg, Apple silicon + Intel). It runs after every merge to main,
-# from the Actions tab, and for tags like v0.1.0.
+# Builds the Mac app (.dmg, Apple silicon + Intel). It runs only from the
+# Actions tab and for tags like v0.1.0, not after merges, to save Actions minutes.
 name: Mac app
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
-    # text and tests don't change the app
-    paths-ignore: ["**.md", "docs/**", "tests/**"]
-# a newer merge replaces a build that is still running
+# a newer run replaces a build that is still running
 concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
