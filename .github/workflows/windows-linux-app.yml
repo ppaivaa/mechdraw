@@ -1,6 +1,6 @@
 # Builds the Windows installer (.exe) and the Linux packages (.AppImage, .deb), then installs and starts
 # each one to check that it opens a drawing. It runs only from the
-# Actions tab and for tags like v0.1.0: while the app is being tested, merges to main build just the Mac app.
+# Actions tab and for tags like v0.1.0, not after merges, to save Actions minutes.
 # Run it on main before a release, which needs Mac, Windows and Linux builds of the same commit.
 name: Windows and Linux app
 on:
