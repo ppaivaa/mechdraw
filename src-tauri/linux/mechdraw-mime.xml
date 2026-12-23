@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tells Linux file managers which files are mechdraw's; tauri.linux.conf.json links these types to the app. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-mechdraw">
+    <comment>mechdraw document</comment>
+    <glob pattern="*.mechdraw" weight="80"/>
+  </mime-type>
+  <mime-type type="chemical/x-cdxml">
+    <comment>ChemDraw XML</comment>
+    <glob pattern="*.cdxml" weight="80"/>
+  </mime-type>
+  <mime-type type="chemical/x-cdx">
+    <comment>ChemDraw Document</comment>
+    <glob pattern="*.cdx" weight="80"/>
+  </mime-type>
+</mime-info>

@@ -1,0 +1,42 @@
+title: Serine hydrolase
+layout: cycle
+species: [CH3:1][C:2](=[O:3])[O:4][CH2:5][CH3:6].[*:20][CH2:21][O:7][H:8].[*:30]c1c[nH]c[n:9]1
+label: Michaelis complex
+label 20: Ser
+label 30: His
+arrow: lp 9 -> 8
+arrow: 7-8 -> 7
+arrow: lp 7 -> 2 color=#E0201B
+arrow: 2=3 -> 3
+step: nucleophilic attack
+species: [CH3:1][C:2]([O-:3])([O:4][CH2:5][CH3:6])[O:7][CH2:21][*:20].[*:30]c1c[nH]c[n+:9]1[H:8]
+label: tetrahedral intermediate 1
+label 20: Ser
+label 30: His
+arrow: 3 -> 2-3
+arrow: 2-4 -> 4
+arrow: lp 4 -> 8
+arrow: 8-9 -> 9
+step: collapse
+out: EtOH
+in: H2O
+species: [CH3:1][C:2](=[O:3])[O:7][CH2:21][*:20].[*:30]c1c[nH]c[n:9]1.[H:11][O:10][H:12]
+label: acyl-enzyme
+label 20: Ser
+label 30: His
+arrow: lp 9 -> 11
+arrow: 10-11 -> 10
+arrow: lp 10 -> 2 color=#2340B5
+arrow: 2=3 -> 3
+step: hydrolysis
+species: [CH3:1][C:2]([O-:3])([O:10][H:12])[O:7][CH2:21][*:20].[*:30]c1c[nH]c[n+:9]1[H:11]
+label: tetrahedral intermediate 2
+label 20: Ser
+label 30: His
+arrow: 3 -> 2-3
+arrow: 2-7 -> 7
+arrow: lp 7 -> 11
+arrow: 11-9 -> 9
+step: collapse
+out: AcOH
+in: EtOAc

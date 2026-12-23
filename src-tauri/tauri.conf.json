@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "mechdraw",
+  "version": "0.4.0",
+  "identifier": "io.github.ppaivaa.mechdraw",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "mechdraw",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "public.app-category.education",
+    "shortDescription": "Chemical structures and mechanisms for publication",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "fileAssociations": [
+      { "ext": ["mechdraw"], "name": "mechdraw document", "role": "Editor", "mimeType": "application/x-mechdraw" },
+      { "ext": ["cdxml"], "name": "ChemDraw XML", "role": "Editor" },
+      { "ext": ["cdx"], "name": "ChemDraw Document", "role": "Editor" }
+    ],
+    "macOS": { "minimumSystemVersion": "12.0" }
+  }
+}

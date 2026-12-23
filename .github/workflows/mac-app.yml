@@ -1,0 +1,40 @@
+# Builds the Mac app (.dmg, Apple silicon + Intel). It runs after every merge to main,
+# from the Actions tab, and for tags like v0.1.0.
+name: Mac app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    # text and tests don't change the app
+    paths-ignore: ["**.md", "docs/**", "tests/**"]
+# a newer merge replaces a build that is still running
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      # every build gets its own version: major.minor from tauri.conf.json, patch = this run's number,
+      # so the .dmg name and About show which build you have (0.4.12, 0.4.13, …)
+      - name: Build
+        run: |
+          BASE=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0,2).join('.')")
+          export MECHDRAW_VERSION="$BASE.${{ github.run_number }}"
+          echo "Building mechdraw $MECHDRAW_VERSION"
+          npx tauri build --target universal-apple-darwin --config "{\"version\":\"$MECHDRAW_VERSION\"}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mechdraw-mac-build-${{ github.run_number }}
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14

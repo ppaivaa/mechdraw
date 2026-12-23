@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "fileAssociations": [
+      { "ext": ["mechdraw"], "name": "mechdraw document", "role": "Editor", "mimeType": "application/x-mechdraw" },
+      { "ext": ["cdxml"], "name": "ChemDraw XML", "role": "Editor", "mimeType": "chemical/x-cdxml" },
+      { "ext": ["cdx"], "name": "ChemDraw Document", "role": "Editor", "mimeType": "chemical/x-cdx" }
+    ],
+    "linux": {
+      "deb": { "files": { "/usr/share/mime/packages/mechdraw.xml": "linux/mechdraw-mime.xml" } }
+    }
+  }
+}

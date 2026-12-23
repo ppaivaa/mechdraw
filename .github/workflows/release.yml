@@ -1,0 +1,19 @@
+# Publishes the newest Mac, Windows and Linux builds of main as a GitHub release.
+# The README links to these files by name, so their names must stay the same from release to release.
+# Run it from the Actions tab when a version is ready for other people.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency: release
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/release.sh
