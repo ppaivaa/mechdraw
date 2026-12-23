@@ -54,6 +54,21 @@ fn write_figure(_pdf: &[u8], _png: &[u8]) -> Result<(), String> {
     Err("not available here".into())
 }
 
+/// The text on the clipboard, for pasting. In the Mac web view, reading it from the page makes the user
+/// click a "Paste" button first; other systems use the browser's own clipboard instead.
+#[tauri::command]
+fn clipboard_text() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        // SAFETY: a constant string that AppKit exports
+        let text = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+        text.map(|t| t.to_string()).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    String::new()
+}
+
 /// Files named on the command line. Windows and Linux start the app this way when a file is
 /// double-clicked; macOS sends an `Opened` event instead (see `run`).
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -108,7 +123,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![take_pending_files, quit_now, copy_figure])
+        .invoke_handler(tauri::generate_handler![take_pending_files, quit_now, copy_figure, clipboard_text])
         .build(tauri::generate_context!())
         .expect("error while building mechdraw")
         .run(|_app, _event| {
@@ -168,11 +183,16 @@ mod tests {
 mod mac_tests {
     #[test]
     fn figure_reaches_the_clipboard() {
-        use objc2_app_kit::{NSPasteboard, NSPasteboardTypePDF, NSPasteboardTypePNG};
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString};
         super::write_figure(b"%PDF-1.3 test", b"png test").unwrap();
         let board = NSPasteboard::generalPasteboard();
         let read = |t| board.dataForType(t).map(|d| d.to_vec());
         assert_eq!(read(unsafe { NSPasteboardTypePDF }).unwrap(), b"%PDF-1.3 test");
         assert_eq!(read(unsafe { NSPasteboardTypePNG }).unwrap(), b"png test");
+        // a figure holds no text; text from another app comes back as it is
+        assert_eq!(super::clipboard_text(), "");
+        board.clearContents();
+        board.setString_forType(&objc2_foundation::NSString::from_str("CC(=O)O é"), unsafe { NSPasteboardTypeString });
+        assert_eq!(super::clipboard_text(), "CC(=O)O é");
     }
 }

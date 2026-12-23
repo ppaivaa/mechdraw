@@ -1,3 +1,4 @@
+import { labelBoxes } from "../render/svg";
 import type { Arrow, Atom, Bond, Doc } from "../model/types";
 import { Index } from "../model/doc";
 import { addAtom, addBond, emptyDoc, newId } from "../model/doc";
@@ -243,8 +244,9 @@ function readCurve(ctx: Ctx, el: Element, boxes: Box[]): void {
       const cw = (anchors[0].x - c.x) * (o.y - anchors[0].y) - (anchors[0].y - c.y) * (o.x - anchors[0].x) > 0;
       const last = anchors[anchors.length - 1];
       const aEnd = Math.atan2(last.y - c.y, last.x - c.x);
+      const real = (h: string | null) => !!h && h !== "None", atEnd = real(head), atStart = real(el.getAttribute("ArrowheadTail"));
       const [s, e] = cw ? [a0, aEnd] : [aEnd, a0];
-      ctx.doc.arcs.push({ id: newId(ctx.doc), x: c.x, y: c.y, r: c.r, a0: s, a1: e, color: color ?? "#000000", w: width || undefined, head: cw ? !!head : !!el.getAttribute("ArrowheadTail") });
+      ctx.doc.arcs.push({ id: newId(ctx.doc), x: c.x, y: c.y, r: c.r, a0: s, a1: e < s ? e + 2 * Math.PI : e, color: color ?? "#000000", w: width || undefined, head: !!(atEnd || atStart), rev: (atEnd ? !cw : cw && !!atStart) || undefined });
       return;
     }
   }
@@ -272,7 +274,7 @@ function circle(a: P, b: P, c: P): { x: number; y: number; r: number } | null {
 /** Curve ends that land on an atom or a bond's middle are tied to it, so they follow when moved. */
 function attachCurves(doc: Doc): void {
   if (!doc.curves.length) return;
-  const idx = new Index(doc);
+  const idx = new Index(doc), boxes = labelBoxes(doc, idx);
   for (const c of doc.curves) {
     const P0 = { x: c.from.kind === "point" ? c.from.x : 0, y: c.from.kind === "point" ? c.from.y : 0 };
     const Q0 = { x: c.to.kind === "point" ? c.to.x : 0, y: c.to.kind === "point" ? c.to.y : 0 };
@@ -292,6 +294,11 @@ function attachCurves(doc: Doc): void {
         const m = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
         const d = Math.min(Math.hypot(m.x - p.x, m.y - p.y), Math.hypot(m.x - probe.x, m.y - probe.y));
         if (d < bd) { bd = d; best = { kind: "bond", id: b.id }; }
+      }
+      // an arrow on the H of "OH" is further from the O
+      if (!best) for (const [id, b] of boxes) {
+        const out = b.h && Math.hypot(Math.max(b.h.x0 - p.x, p.x - b.h.x1, 0), Math.max(b.h.y0 - p.y, p.y - b.h.y1, 0));
+        if (out !== undefined && out < 0.15) best = { kind: "atom", id, h: true };
       }
       return best ?? { kind: "point", x: p.x, y: p.y };
     };

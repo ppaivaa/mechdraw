@@ -2,7 +2,7 @@ import { SHAPE, shapeSVG } from "../render/shapes";
 import { fontFamily } from "../render/text";
 import { mul, project, rotX, rotY } from "../render/model3d";
 import type { Anchor, Arc, Arrow, Atom, Bond, BondOrder, BondStyle, CurvedArrow, Doc, Model3D, TextBox } from "../model/types";
-import { anchorPoint, arcDistance, arcPoint, curveDistance, curveGeom, curveMid, defaultBend } from "../render/curves";
+import { anchorPoint, arcDistance, arcPoint, curveDistance, curveGeom, curveMid, defaultBend, endsOnH, inBonds, repairArc, type LabelBox } from "../render/curves";
 import { insertResidue, type Residue } from "../chem/residues";
 import { mergeInto } from "../model/merge";
 import { contentsOf, isEmpty, slotBoxes, type SlotBox } from "../mechanism/slots";
@@ -41,7 +41,8 @@ export type Tool =
 const otherEnd = (b: Bond, id: number) => (b.a === id ? b.b : b.a);
 
 export type Hit =
-  | { kind: "atom"; id: number }
+  /** h: on the H of its label; only curved arrows ask */
+  | { kind: "atom"; id: number; h?: true }
   | { kind: "bond"; id: number }
   | { kind: "text"; id: number }
   | { kind: "arrow"; id: number; end?: 1 | 2 }
@@ -199,6 +200,7 @@ export class Editor {
     if (keepHistory) this.history.push(this.doc);
     else this.history.clear();
     this.doc = doc;
+    doc.arcs?.forEach(repairArc);
     this.clearSelection(false);
     this.afterDocChange();
     this.dirty = keepHistory;
@@ -582,7 +584,7 @@ export class Editor {
     return Math.max(0.12, px / (this.zoom * this.L));
   }
 
-  hitTest(p: Pt, opts: { skipAtoms?: Set<number>; handles?: boolean } = {}): Hit {
+  hitTest(p: Pt, opts: { skipAtoms?: Set<number>; handles?: boolean; letters?: boolean } = {}): Hit {
     if (opts.handles && this.tool.kind === "select") {
       const b = this.selectionBounds();
       if (b && this.selectedAtomIds().size + this.sel.texts.size + this.sel.arrows.size + this.sel.curves.size + this.sel.arcs.size > 1) {
@@ -594,6 +596,11 @@ export class Editor {
         ];
         for (const [h, q] of hs) if (dist(p, q) < r) return h;
       }
+    }
+    // the H of a label such as OH is a place of its own for curved arrows
+    if (opts.letters) for (const [id, box] of this.labelBoxes) {
+      const h = opts.skipAtoms?.has(id) ? undefined : inBonds(box, this.L)!.h;
+      if (h && p.x >= h.x0 && p.x <= h.x1 && p.y >= h.y0 - 0.05 && p.y <= h.y1 + 0.05) return { kind: "atom", id, h: true };
     }
     let best: Hit = null, bd = Infinity;
     const tA = this.tol(9);
@@ -991,7 +998,7 @@ export class Editor {
         else this.drag = { kind: "arrow", start: p, cur: p, moved: false };
         break;
       case "curved": {
-        const from = this.anchorAt(p, h);
+        const from = this.anchorAt(p, this.hitTest(p, { letters: true }));
         this.drag = { kind: "curve", from, start: anchorPoint(this.idx, from) ?? p, cur: p, moved: false };
         break;
       }
@@ -1109,20 +1116,24 @@ export class Editor {
 
   /** What a curved arrow end at p attaches to: an atom, a bond, or a free point. */
   private anchorAt(p: Pt, h: Hit): Anchor {
-    if (h?.kind === "atom") return { kind: "atom", id: h.id };
+    if (h?.kind === "atom") return { kind: "atom", id: h.id, ...(h.h ? { h: true } : {}) };
     if (h?.kind === "bond") return { kind: "bond", id: h.id };
     return { kind: "point", x: p.x, y: p.y };
   }
 
   /** Bend a new curved arrow away from the molecule it starts on, like a hand-drawn one. */
   /** Label boxes from the last render, in points: curved-arrow ends leave them. */
-  private labelBoxes = new Map<number, { x0: number; y0: number; x1: number; y1: number }>();
+  private labelBoxes = new Map<number, LabelBox>();
 
   private curve(k: CurvedArrow) {
-    return curveGeom(this.idx, k, (id) => {
-      const b = this.labelBoxes.get(id);
-      return b && { x0: b.x0 / this.L, y0: b.y0 / this.L, x1: b.x1 / this.L, y1: b.y1 / this.L };
-    });
+    return curveGeom(this.idx, k, (id) => inBonds(this.labelBoxes.get(id), this.L));
+  }
+
+  /** For an arrow that starts on a label with an H: the atom's symbol and whether it starts on the H. */
+  startLetter(k: CurvedArrow): { el: string; onH: boolean } | null {
+    if (k.from.kind !== "atom") return null;
+    const box = inBonds(this.labelBoxes.get(k.from.id), this.L), P = anchorPoint(this.idx, k.from), Q = anchorPoint(this.idx, k.to);
+    return box?.h && P && Q ? { el: this.idx.atom.get(k.from.id)!.el, onH: endsOnH(k.from, P, Q, box, true) } : null;
   }
 
   /** Centre for a w×h symbol next to the atom under `p` (null if no atom there): clear of its bonds and label. */
@@ -1171,7 +1182,7 @@ export class Editor {
     this.lastPointer = p;
     const d = this.drag;
     if (!d) {
-      const h = this.hitTest(p, { handles: true });
+      const h = this.hitTest(p, { handles: true, letters: this.tool.kind === "curved" });
       const mark = this.stepMarkAt(p), slot = h ? null : this.slotAt(p, true);
       const over = slot ? this.slots.findIndex((s) => s.arc === slot.arc) : -1;
       if (over !== this.hoverSlot) { this.hoverSlot = over; this.render(); }
@@ -1388,7 +1399,7 @@ export class Editor {
       case "curve": {
         if (!d.moved) break;
         const skip = new Set<number>(d.from.kind === "atom" ? [d.from.id] : []);
-        const to = this.anchorAt(p, this.hitTest(p, { skipAtoms: skip }));
+        const to = this.anchorAt(p, this.hitTest(p, { skipAtoms: skip, letters: true }));
         if (JSON.stringify(to) === JSON.stringify(d.from)) break;
         const P = d.start, Q = anchorPoint(this.idx, to)!;
         const head = this.tool.kind === "curved" ? this.tool.head : "full";
@@ -1400,11 +1411,13 @@ export class Editor {
         const now = this.doc;
         this.doc = d.orig;
         this.idx = new Index(this.doc);
-        const h = this.hitTest(p);
+        const h = this.hitTest(p, { letters: true });
         this.change(() => {
           const k = this.doc.curves.find((x) => x.id === d.id)!;
           const nk = now.curves.find((x) => x.id === d.id)!;
-          const anchor = h?.kind === "atom" || h?.kind === "bond" ? this.anchorAt(p, h) : d.end === 1 ? nk.from : nk.to;
+          let anchor = h?.kind === "atom" || h?.kind === "bond" ? this.anchorAt(p, h) : d.end === 1 ? nk.from : nk.to;
+          // dropped on the O of an OH, not its H: stay there
+          if (h?.kind === "atom" && anchor.kind === "atom" && !anchor.h && this.labelBoxes.get(h.id)?.h) anchor = { ...anchor, h: false };
           if (d.end === 1) k.from = anchor; else k.to = anchor;
         });
         break;
@@ -1722,7 +1735,9 @@ export class Editor {
     if (h && !this.drag) {
       if (h.kind === "atom") {
         const a = this.idx.atom.get(h.id);
-        if (a) ov.push(`<circle cx="${a.x * L}" cy="${a.y * L}" r="${L * 0.3}" fill="rgba(255,170,0,0.25)" stroke="rgba(255,150,0,0.9)" stroke-width="${sw}"/>`);
+        const on = h.h && this.labelBoxes.get(h.id)?.h;
+        const at = on ? { x: (on.x0 + on.x1) / 2, y: (on.y0 + on.y1) / 2 } : a && { x: a.x * L, y: a.y * L };
+        if (at) ov.push(`<circle cx="${at.x}" cy="${at.y}" r="${L * 0.3}" fill="rgba(255,170,0,0.25)" stroke="rgba(255,150,0,0.9)" stroke-width="${sw}"/>`);
       } else if (h.kind === "bond") {
         const b = this.idx.bond.get(h.id);
         if (b) {
@@ -1758,10 +1773,10 @@ export class Editor {
       const { pts } = this.ringPoints(d.start, d.hit, this.tool.n, d.moved ? d.cur : null);
       ov.push(ghost([...pts, pts[0]]));
     } else if (d?.kind === "curve" && d.moved) {
-      const h2 = this.hitTest(d.cur, { skipAtoms: new Set(d.from.kind === "atom" ? [d.from.id] : []) });
+      const h2 = this.hitTest(d.cur, { skipAtoms: new Set(d.from.kind === "atom" ? [d.from.id] : []), letters: true });
       const to = this.anchorAt(d.cur, h2);
       const Q = anchorPoint(this.idx, to)!;
-      const g = curveGeom(this.idx, { id: -1, from: d.from, to, ...this.bendFor(d.from, d.start, Q), head: "full" });
+      const g = this.curve({ id: -1, from: d.from, to, ...this.bendFor(d.from, d.start, Q), head: "full" });
       if (g) ov.push(`<path d="${curvePath(g)}" fill="none" stroke="#5a82ff" stroke-width="${Math.max(sw, this.doc.style.arrowWidth)}"/>`);
       if (to.kind !== "point") ov.push(`<circle cx="${Q.x * L}" cy="${Q.y * L}" r="${L * 0.3}" fill="rgba(90,130,255,0.2)"/>`);
     } else if (d?.kind === "residue") {

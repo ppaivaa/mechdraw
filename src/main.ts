@@ -19,10 +19,10 @@ import { writeCDXML } from "./io/cdxml-write";
 import { openFile, saveFile, setWindowTitle, isTauri, readPath, recentFiles, noteRecent } from "./io/files";
 import { readCDXML } from "./io/cdxml";
 import { RESIDUES } from "./chem/residues";
-import { cycleArcs } from "./render/curves";
+import { cycleArcs, reverseArc } from "./render/curves";
 import { closeSlot, emptyCycle, fitScale, openSlot, ringOf, slotBox } from "./mechanism/slots";
 import { History } from "./editor/history";
-import { copyFigure } from "./io/clipboard";
+import { copyFigure, readClipboardText } from "./io/clipboard";
 import { deleteTemplate, renameTemplate, saveTemplate, templates, type Template } from "./io/templates";
 import { IS_MAC, MOD, SHIFT_MOD } from "./platform";
 
@@ -1519,6 +1519,11 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     void dashable;
   }
   if (curves.length) p.appendChild(row("Electrons", seg<string>([["full", "pair"], ["half", "one (fishhook)"]], curves.every((k) => k.head === "half") ? "half" : "full", (v) => set(() => curves.forEach((k) => (k.head = v as "full" | "half"))))));
+  // which letter of OH the electrons come from
+  const letters = curves.map((k) => ed.startLetter(k));
+  if (letters.length && letters.every((x) => x)) {
+    p.appendChild(row("Starts at", seg<string>([["x", new Set(letters.map((x) => x!.el)).size === 1 ? letters[0]!.el : "atom"], ["h", "H"]], letters.every((x) => x!.onH) ? "h" : letters.some((x) => x!.onH) ? undefined : "x", (v) => set(() => curves.forEach((k) => { if (k.from.kind === "atom") k.from = { ...k.from, h: v === "h" }; })))));
+  }
   // a molecule joining or leaving the step (H2O in, EtOH out)
   const sided = [...straight.filter((a) => ["reaction", "half"].includes(a.kind)), ...arcs];
   if (sided.length) {
@@ -1536,7 +1541,7 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     rev.addEventListener("click", () => set(() => {
       for (const a of straight) { [a.x1, a.y1, a.x2, a.y2] = [a.x2, a.y2, a.x1, a.y1]; if (a.kind === "bent") a.bend = -(a.bend ?? 0.45); }
       for (const k of curves) { [k.from, k.to] = [k.to, k.from]; k.cx = -k.cx; k.cy = -k.cy; }
-      for (const a of arcs) { if (a.slot) a.slot.back += a.a1 - a.a0; [a.a0, a.a1] = [a.a1, a.a0]; }
+      arcs.forEach(reverseArc);
     }));
     p.appendChild(row("Direction", rev));
   }
@@ -2756,7 +2761,7 @@ async function insertFile() {
     const bmap = new Map<number, number>();
     d.bonds.forEach((b, i) => bmap.set(b.id, ed.doc.bonds[ed.doc.bonds.length - d.bonds.length + i].id));
     for (const k of d.curves) {
-      const re = (a: (typeof k)["from"]): (typeof k)["from"] => (a.kind === "point" ? { ...a, x: a.x + off } : a.kind === "atom" ? { kind: "atom", id: map.get(a.id)! } : { kind: "bond", id: bmap.get(a.id)! });
+      const re = (a: (typeof k)["from"]): (typeof k)["from"] => (a.kind === "point" ? { ...a, x: a.x + off } : a.kind === "atom" ? { ...a, id: map.get(a.id)! } : { kind: "bond", id: bmap.get(a.id)! });
       ed.doc.curves.push({ ...k, id: newId(ed.doc), from: re(k.from), to: re(k.to) });
     }
     ed.afterDocChange();
@@ -2922,10 +2927,7 @@ async function copySmiles() {
 }
 
 async function paste() {
-  let text = "";
-  try {
-    text = await navigator.clipboard.readText();
-  } catch { /* permission or empty */ }
+  const text = await readClipboardText();
   if (text && text.includes("<CDXML")) {
     const d = readCDXML(text, ed.doc.style);
     ed.history.push(ed.doc);

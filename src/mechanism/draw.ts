@@ -569,6 +569,8 @@ export async function drawMechanism(doc: Doc, text: string): Promise<DrawResult>
       const from = anchor(ar.from.atoms, false, ar.line);
       let to = anchor(ar.to.atoms, true, ar.line);
       if (!from || !to) continue;
+      // "lp" says it is the lone pair: don't start on the H of an OH
+      if (ar.from.lonePair && from.kind === "atom") from.h = false;
       // a lone pair "onto" the next atom makes the bond between them: point at that bond, not at the atom
       if (from.kind === "atom" && to.kind === "atom") {
         const bd = oidx.bondBetween(from.id, to.id);
