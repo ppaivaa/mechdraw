@@ -3,15 +3,21 @@
 name: Mac app
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac to build on (choose another when GitHub has none free)
+        type: choice
+        options: [macos-15, macos-latest, macos-15-intel, macos-26-intel]
+        default: macos-15
   push:
     tags: ["v*"]
 # a newer run replaces a build that is still running
 concurrency:
-  group: mac-${{ github.ref }}
+  group: mac-${{ github.ref }}-${{ inputs.runner }}
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
