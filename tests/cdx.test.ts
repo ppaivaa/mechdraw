@@ -16,6 +16,15 @@ describe("ChemDraw .cdx", () => {
     const doc = readCDXML(cdxToCdxml(load("isopropanol.cdx")));
     expect(await smilesOf(doc)).toBe("CC(C)O");
   });
+  it("scales the drawing by the bond length of the file", () => {
+    for (const name of ["isopropanol.cdx", "ions-amide.cdx", "esterification.cdx"]) {
+      const doc = readCDXML(cdxToCdxml(load(name)));
+      for (const b of doc.bonds) {
+        const [p, q] = [b.a, b.b].map((id) => doc.atoms.find((a) => a.id === id)!);
+        expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeCloseTo(1, 2);
+      }
+    }
+  });
   it("reads charges, rings and several molecules", async () => {
     const doc = readCDXML(cdxToCdxml(load("ions-amide.cdx")));
     const smi = (await smilesOf(doc)).split(".").sort();

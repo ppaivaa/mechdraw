@@ -56,8 +56,10 @@ const fragment = (id, ...content) => obj(0x8003, id, ...content);
 const page = (...content) => obj(0x8001, 1, prop(0x0810, u16(1)), prop(0x080f, u16(1)), ...content);
 
 const font = (id, name) => [...u16(id), ...u16(1252), ...u16(name.length), ...chars(name)];
+// not 14.4 pt, the length assumed when a file gives none
+const L = 18;
 const settings = [
-  prop(0x0805, pt(14.4)), // bond length
+  prop(0x0805, pt(L)), // bond length
   prop(0x0100, [...u16(0), ...u16(2), ...font(3, "Arial"), ...font(4, "Times New Roman")]),
   prop(0x0300, [...u16(4), ...[[1, 1, 1], [0, 0, 0], [1, 0, 0], [0, 0, 1]].flat().flatMap((v) => u16(v * 65535))]),
 ].flat();
@@ -66,7 +68,7 @@ const O = { el: 8, label: [["O", FORMULA]] };
 const OH = { el: 8, h: 1, label: [["OH", FORMULA]] };
 const NH = { el: 7, h: 1, label: [["NH", FORMULA]] };
 
-const L = 14.4, DX = L * Math.cos(Math.PI / 6), DY = L / 2;
+const DX = L * Math.cos(Math.PI / 6), DY = L / 2;
 /** Point i of a zigzag chain that starts at (x, y) going up. */
 const zig = (x, y, i) => [x + i * DX, y - (i % 2) * DY];
 

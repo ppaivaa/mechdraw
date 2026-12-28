@@ -1,6 +1,6 @@
 // ChemDraw binary (.cdx) → CDXML text, so .cdx files go through the same reader as .cdxml.
 //
-// A .cdx file is a 28-byte header followed by a tree of tagged records (little-endian):
+// A .cdx file is a 22-byte header followed by a tree of tagged records (little-endian):
 //   object:   UINT16 tag (≥ 0x8000), UINT32 id, then its properties and child objects, then UINT16 0
 //   property: UINT16 tag (< 0x8000), UINT16 length (0xFFFF → UINT32 length follows), data
 // Tag numbers and enum values follow the published CDX format (CDXConstants.h). Only what the CDXML
@@ -59,9 +59,11 @@ export function isCDX(bytes: Uint8Array): boolean {
 export function cdxToCdxml(bytes: Uint8Array): string {
   if (!isCDX(bytes)) throw new Error("This is not a ChemDraw .cdx file.");
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // The document object's tag and id come right after the header. Some programs write zeros there, so
+  // they are skipped and the root stands for the document.
   let pos = 28;
   const latin = new TextDecoder("windows-1252");
-  const root: El = { tag: "root", attrs: [], children: [] };
+  const root: El = { tag: "CDXML", attrs: [], children: [] };
   const stack: El[] = [root];
   let colortable = "";
   let fonttable = "";
@@ -166,7 +168,7 @@ export function cdxToCdxml(bytes: Uint8Array): string {
     }
   }
 
-  const doc = root.children.find((c) => c.tag === "CDXML") ?? { tag: "CDXML", attrs: [], children: root.children };
+  const doc = root.children.find((c) => c.tag === "CDXML") ?? root;
   const write = (e: El): string => {
     if (e.tag === "unknown") return e.children.map(write).join("");
     const attrs = e.attrs.map(([k, v]) => ` ${k}="${esc(v)}"`).join("");
