@@ -32,7 +32,7 @@ The code is TypeScript with no UI framework:
 
 ## Builds and releases
 
-The apps are built by hand, not after every merge: **Actions** tab, *Mac app* or *Windows and Linux app*, *Run workflow*. A release needs both, from the same commit of `main`. Builds stay in the **Actions** tab for 14 days, for testing.
+The apps are built by hand, not after every merge: **Actions** tab, *Mac app* or *Windows and Linux app*, *Run workflow*. A release needs both, from the same commit of `main`. Builds stay in the **Actions** tab for 7 days, for testing.
 
 To put a build on the download links of the README, open **Actions ▸ Release ▸ Run workflow**. It takes the newest finished builds of `main` and publishes them as a GitHub release, which doesn't expire.
 
