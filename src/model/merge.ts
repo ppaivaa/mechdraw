@@ -15,7 +15,7 @@ export function mergeInto(d: Doc, src: Doc, dx = 0, dy = 0, s: Added = noneAdded
   const move = (p: Pt) => ({ x: p.x + dx, y: p.y + dy });
   for (const a of c.atoms) { const id = fresh(s.atoms); atom.set(a.id, id); d.atoms.push({ ...a, ...move(a), id }); }
   for (const b of c.bonds) { const id = fresh(s.bonds); bond.set(b.id, id); d.bonds.push({ ...b, id, a: atom.get(b.a)!, b: atom.get(b.b)! }); }
-  for (const t of c.texts) d.texts.push({ ...t, ...move(t), id: fresh(s.texts) });
+  for (const t of c.texts) d.texts.push({ ...t, ...move(t), id: fresh(s.texts), ...(t.cpd ? { cpd: { ...t.cpd, atom: t.cpd.atom === undefined ? undefined : atom.get(t.cpd.atom) } } : {}) });
   for (const a of c.arrows) d.arrows.push({ ...a, id: fresh(s.arrows), x1: a.x1 + dx, y1: a.y1 + dy, x2: a.x2 + dx, y2: a.y2 + dy });
   const remap = (a: Anchor): Anchor => (a.kind === "point" ? { kind: "point", ...move(a) } : { ...a, id: (a.kind === "atom" ? atom : bond).get(a.id)! });
   for (const k of c.curves) d.curves.push({ ...k, id: fresh(s.curves), from: remap(k.from), to: remap(k.to) });

@@ -1,6 +1,6 @@
 {
   "name": "mechdraw",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -20,6 +20,7 @@
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
     "3dmol": "^3.0.0",
+    "fflate": "^0.8.2",
     "jspdf": "^4.2.1",
     "openchemlib": "^9.26.0",
     "svg2pdf.js": "^2.9.0"

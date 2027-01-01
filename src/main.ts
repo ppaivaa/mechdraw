@@ -6,25 +6,31 @@ import { showMenu, closeMenu, toast, dialog, swatches, esc, type MenuItem } from
 import type { Anchor, Arc, Atom, Bond, Doc, StyleSpec, TextBox } from "./model/types";
 import { HALO_COLOURS } from "./model/types";
 import { PATTERNS } from "./chem/patterns";
-import { Index, emptyDoc, newId } from "./model/doc";
+import { bounds, Index, clone, emptyDoc, newId } from "./model/doc";
 import { segDist } from "./model/geometry";
 import { allStyles, saveUserStyle, COLUMNS, PRESETS } from "./styles/presets";
 import { SYMBOLS, tablePosition, ELEMENT_NAMES, elementColour } from "./model/elements";
 import { ABBREVIATIONS } from "./chem/abbreviations";
-import { renderDoc, stubLabelBounds, textBoxBounds, toSVG } from "./render/svg";
+import { renderDoc, stubLabelBounds, textBoxBounds, toSVG, labelBoxes } from "./render/svg";
 import { fontFamily } from "./render/text";
 import { svgToPNG, svgToTIFF } from "./io/png";
 import { svgToPDF } from "./io/pdf";
 import { writeCDXML } from "./io/cdxml-write";
-import { openFile, saveFile, setWindowTitle, isTauri, readPath, recentFiles, noteRecent } from "./io/files";
+import { openFile, saveFile, setWindowTitle, isTauri, readPath, recentFiles, noteRecent, readDropped, PICTURE_FILTERS } from "./io/files";
 import { readCDXML } from "./io/cdxml";
 import { RESIDUES } from "./chem/residues";
 import { cycleArcs, reverseArc } from "./render/curves";
 import { closeSlot, emptyCycle, fitScale, openSlot, ringOf, slotBox } from "./mechanism/slots";
 import { History } from "./editor/history";
-import { copyFigure, readClipboardText } from "./io/clipboard";
+import { copyFigure, readClipboardPicture, readClipboardText } from "./io/clipboard";
 import { deleteTemplate, renameTemplate, saveTemplate, templates, type Template } from "./io/templates";
 import { IS_MAC, MOD, SHIFT_MOD } from "./platform";
+import { compoundNumbers, makeVariant, newCompound, numbered, retyped } from "./model/compounds";
+import { addPicture, packPictures, pictureData, unpackPictures } from "./model/pictures";
+import { drawingIn, drawingText, intoPNG, intoSVG, parseDrawing } from "./io/embed";
+import { bytesToPicture, loadImage, pictureSize } from "./io/picture";
+import { detachConditions } from "./render/conditions";
+import type { StereoLabels } from "./model/types";
 
 declare const __APP_VERSION__: string;
 const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev";
@@ -545,6 +551,7 @@ function renderTopbar() {
     { label: "Flip vertically", action: () => ed.flip("v") },
     { label: "Colour of selection", sub: [{ el: swatches(colourSelection) }] },
     { label: "Colour for new arrows", sub: [{ el: arrowColourSwatches() }] },
+    ...(ed.doc.arrows.some((a) => a.lock) ? [{ label: "Unlock pictures", action: () => ed.change((d) => d.arrows.forEach((a) => delete a.lock)) }] : []),
     { sep: true },
     { label: "Style…", action: openStyleDialog },
     { label: "Appearance", sub: appearanceItems() },
@@ -556,6 +563,8 @@ function renderTopbar() {
     { label: "Ring", sub: RINGS.map((t) => ({ label: t.name, checked: JSON.stringify(t.tool) === JSON.stringify(ed.tool), action: () => { lastRing = t; ed.setTool(t.tool); } })) },
     { label: "Group", sub: GROUPS.map(([fam, ls]) => ({ label: fam, sub: ls.map((l) => ({ label: l, action: () => { lastGroup = l; ed.setTool({ kind: "group", label: l }); } })) })) },
     { label: "From file…", action: insertFile },
+    { label: "Picture…", action: () => void insertPicture() },
+    { label: "Structure from a picture…", action: () => void pictureToStructure() },
     { label: "My templates", sub: templateItems() },
     { sep: true },
     { label: "Mechanism from script…", key: SHIFT_MOD + "M", action: () => mechanismDialog() },
@@ -570,6 +579,10 @@ function renderTopbar() {
     { sep: true },
     { label: "Name to structure…", action: importText },
     { label: "Structure to name", key: MOD + "L", action: () => void structureToName() },
+    { sep: true },
+    { label: "Stereo labels (R/S, E/Z)", checked: !!ed.doc.stereo, action: toggleStereo },
+    { label: "Number compounds", action: numberCompounds },
+    { label: "Protonate at a pH…", action: () => void protonateDialog() },
     { sep: true },
     { label: "Highlight a group…", action: highlightPattern },
     { label: "Expand abbreviations", action: () => void expandSelected() },
@@ -668,7 +681,7 @@ function welcome() {
     else if (a === "last") await reopenLastSession();
     else if (r !== undefined) {
       const f = recent[Number(r)];
-      try { const o = await readPath(f.path); await openText(o.name, o.text, o.path); } catch { toast(`Couldn't open ${f.name}: it may have moved`); }
+      try { await openOpened(await readPath(f.path)); } catch { toast(`Couldn't open ${f.name}: it may have moved`); }
     } else if (b.dataset.mine !== undefined) {
       if (!(await newDoc())) return;
       placeTemplate(mine[Number(b.dataset.mine)]);
@@ -722,6 +735,10 @@ function appearanceItems(): MenuItem[] {
   ];
 }
 
+/** Exported PNG, SVG and PDF figures carry the drawing, so they can be opened and edited again. */
+const EDITABLE_KEY = "mechdraw.plainFigures";
+const editableFigures = () => !localStorage.getItem(EDITABLE_KEY);
+
 function exportItems(): MenuItem[] {
   return [
     { label: "PDF (vector, fonts embedded)…", action: exportPDF },
@@ -733,6 +750,11 @@ function exportItems(): MenuItem[] {
     { label: "MOL file…", action: () => exportChem("mol") },
     { label: "SDF (one record per molecule)…", action: () => exportChem("sdf") },
     { label: "SMILES (copy)", action: () => exportChem("smi") },
+    { sep: true },
+    { label: "Keep PDF, SVG and PNG editable in mechdraw", checked: editableFigures(), action: () => {
+      if (editableFigures()) localStorage.setItem(EDITABLE_KEY, "1"); else localStorage.removeItem(EDITABLE_KEY);
+      toast(editableFigures() ? "Exported figures will hold the drawing: open them in mechdraw to edit it" : "Exported figures will hold only the picture", 4500);
+    } },
   ];
 }
 
@@ -989,6 +1011,288 @@ async function aminoPicker(anchor: HTMLElement) {
     const groups = [...new Set(RESIDUES.map((x) => x.group))];
     showMenu(groups.flatMap((g) => [{ heading: g }, ...RESIDUES.filter((x) => x.group === g).map((x) => ({ label: x.name, action: () => { ed.setTool({ kind: "residue", r: x }); toast("Click to place, drag to point the side chain"); } }))]), r.left, r.bottom + 4);
   });
+}
+
+// ---------------------------------------------------------------- stereo labels, numbers, conditions
+
+const stereoLabels = async (doc: Doc, ids?: Set<number>): Promise<StereoLabels> => (await import("./chem/stereo")).stereoLabels(doc, ids);
+const undefinedCentres = (s: StereoLabels) => s.atoms.filter(([, l]) => l === "?").map(([id]) => id);
+
+function toggleStereo() {
+  if (ed.doc.stereo) return ed.change((d) => { delete d.stereo; });
+  ed.change((d) => (d.stereo = { atoms: [], bonds: [] }));
+  void refreshStereo(ed.doc, docVersion, true);
+}
+
+/** Work out the labels again after a change. They follow the drawing, so this is no undo step of its own. */
+async function refreshStereo(doc: Doc, version: number, tell = false) {
+  try {
+    const s = await stereoLabels(doc);
+    if (version !== docVersion || doc !== ed.doc || !doc.stereo) return;
+    if (JSON.stringify(s) !== JSON.stringify(doc.stereo)) { doc.stereo = s; ed.render(); }
+    if (!tell) return;
+    const open = undefinedCentres(s).length;
+    if (open) toast(`${open} stereocentre${open > 1 ? "s have" : " has"} no wedge, marked with an orange ? (not exported)`, 5000);
+    else if (!s.atoms.length && !s.bonds.length) toast("No stereocentres or E/Z double bonds in this drawing. Labels will appear when there are.", 4500);
+  } catch { /* RDKit not ready */ }
+}
+
+/** "1 R, 1 undefined" in the Identity card; a click selects the undefined ones. */
+async function showStereo(el: HTMLElement, ids: Set<number>, token: number) {
+  const { stereoSummary } = await import("./chem/stereo");
+  const s = await stereoLabels(ed.doc, ids).catch(() => null);
+  if (!s || token !== infoToken || !stereoSummary(s)) return;
+  el.hidden = false;
+  const open = undefinedCentres(s), out = el.querySelector("span")!;
+  out.textContent = stereoSummary(s);
+  if (!open.length) return;
+  out.classList.add("undefined");
+  out.title = "No wedge shows the configuration of these centres. Click to select them.";
+  out.addEventListener("click", () => ed.selectAtoms(open));
+}
+
+/** Give the selected molecules (or all) a bold number underneath. Numbered ones keep theirs. */
+function numberCompounds() {
+  const ids = ed.hasSelection ? ed.selectedAtomIds() : new Set(ed.doc.atoms.map((a) => a.id));
+  const has = new Set(ed.doc.texts.flatMap((t) => (t.cpd?.atom === undefined ? [] : ed.idx.fragmentOf(t.cpd.atom))));
+  const frags = ed.idx.fragments().filter((f) => f.some((id) => ids.has(id)) && f.some((id) => { const a = ed.idx.atom.get(id)!; return a.el !== "*" && !a.stub; }));
+  const fresh = frags.filter((f) => !f.some((id) => has.has(id)));
+  if (!frags.length) return toast("Draw or select a molecule first");
+  if (!fresh.length) return toast(frags.length === 1 ? "This molecule already has a number. Click it to change it." : "These molecules already have numbers. Click one to change it.", 4000);
+  const L = ed.doc.style.bondLength, st = ed.doc.style, made: number[] = [];
+  ed.change((d) => {
+    const sized = fresh.map((f) => {
+      const s = new Set(f);
+      return { f, b: renderDoc({ ...emptyDoc(st), atoms: d.atoms.filter((a) => s.has(a.id)), bonds: d.bonds.filter((x) => s.has(x.a) && s.has(x.b)) }).bbox };
+    });
+    for (const { f, b: own } of sized) {
+      // molecules side by side get their numbers on one line
+      const mid = (own.y0 + own.y1) / 2, row = sized.filter(({ b: o }) => mid > o.y0 - L && mid < o.y1 + L);
+      const b = { ...own, y1: Math.max(...row.map(({ b: o }) => o.y1)) };
+      const id = newId(d);
+      made.push(id);
+      d.texts.push({ id, x: (b.x0 + b.x1) / 2 / L, y: (b.y1 + st.captionSize * 1.3) / L, text: "", cpd: { n: newCompound(), atom: f[0], fmt: "**#**" } });
+    }
+  });
+  if (made.length === 1) ed.selectText(made[0]);
+  ed.setTool({ kind: "select" });
+}
+
+/** Select an arrow and put the cursor in its conditions. */
+function editConditions(id: number) {
+  const a = ed.doc.arrows.find((x) => x.id === id);
+  if (!a || a.kind === "shape") return;
+  ed.clearSelection(false);
+  ed.sel.arrows.add(id);
+  ed.render();
+  ed.onChange("sel");
+  $("#panel").querySelector<HTMLTextAreaElement>(a.above || !a.below ? "[data-cond=above]" : "[data-cond=below]")?.focus();
+}
+
+// ---------------------------------------------------------------- protonation at a pH
+
+let lastPH = 7.4;
+
+/** Choose a pH, see which groups gain or lose a proton, correct any of them, and apply. */
+async function protonateDialog() {
+  const { ionisable, fractionOn, protonate } = await import("./chem/pka");
+  const ids = ed.hasSelection ? ed.selectedAtomIds() : undefined;
+  if (!ed.doc.atoms.length) return toast("Draw or select a molecule first");
+  const sites = await ionisable(ed.doc, ids);
+  if (!sites.length) return toast(ids ? "No acidic or basic groups in the selection" : "No acidic or basic groups in this drawing", 4500);
+  sites.sort((a, b) => a.pKa - b.pKa);
+  // what the user set by hand, by atom
+  const fixed = new Map<number, boolean>();
+  const label = (s: (typeof sites)[number], on: boolean) => { const q = on ? s.q : s.q - 1; return q > 0 ? "+" : q < 0 ? "−" : "neutral"; };
+  const on = (s: (typeof sites)[number]) => fixed.get(s.atom) ?? s.pKa > lastPH;
+  // the molecules with each group's row number on it
+  const siteMap = () => {
+    const d = clone(ed.doc), keep = new Set(sites.flatMap((s) => ed.idx.fragmentOf(s.atom)));
+    const fig = { ...emptyDoc(d.style), atoms: d.atoms.filter((a) => keep.has(a.id)), bonds: d.bonds.filter((b) => keep.has(b.a) && keep.has(b.b)) };
+    const idx = new Index(fig), L = d.style.bondLength, boxes = labelBoxes(fig, idx), r = 4.2;
+    const marks = sites.map((s, i) => {
+      const a = idx.atom.get(s.atom)!, near = idx.neighbors(a.id), box = boxes.get(a.id) ?? { x0: a.x, x1: a.x, y0: a.y, y1: a.y };
+      const dx = a.x - near.reduce((t, n) => t + n.x, 0) / (near.length || 1), dy = a.y - near.reduce((t, n) => t + n.y, 0) / (near.length || 1);
+      // beside the label, on the side away from the molecule
+      const flat = Math.abs(dx) > 0.35, x = flat ? (dx > 0 ? box.x1 * L + r : box.x0 * L - r) : a.x * L, y = flat ? a.y * L : dy > 0 ? box.y1 * L + r : box.y0 * L - r;
+      return `<circle cx="${x}" cy="${y}" r="${r}" fill="#4a6cf7"/><text x="${x}" y="${y + 2.1}" font-size="6" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui">${i + 1}</text>`;
+    });
+    return toSVG(fig, 12).replace(/^<\?xml[^>]*>/, "").replace("</svg>", `${marks.join("")}</svg>`);
+  };
+  const res = await dialog(
+    `<h2>Protonate at a pH</h2>
+     <label class="ph">pH <input type="range" name="r" min="0" max="14" step="0.1"><input type="number" name="ph" min="0" max="14" step="0.1"></label>
+     <div class="sites"></div>${sites.length > 1 ? `<div class="result numbered">${siteMap()}</div>` : ""}
+     <p class="hint">An estimate from typical pKa values in water. Inside an active site a pKa can move by several units, so choose the state yourself where you know better.</p>
+     <div class="actions"><button value="">Cancel</button><button value="ok" class="primary">Apply</button></div>`,
+    (d) => {
+      const r = d.querySelector<HTMLInputElement>("[name=r]")!, n = d.querySelector<HTMLInputElement>("[name=ph]")!, list = d.querySelector<HTMLElement>(".sites")!;
+      const fill = () => {
+        list.innerHTML = `<table><tr>${sites.length > 1 ? "<th></th>" : ""}<th>Group</th><th>pKa</th><th>Charge</th><th></th></tr>${sites.map((s, i) => {
+          const f = fractionOn(s.pKa, lastPH), mixed = f > 0.1 && f < 0.9, major = Math.round(Math.max(f, 1 - f) * 100);
+          const note = fixed.has(s.atom) ? "set by you" : mixed ? `mixture, ${major}%` : on(s) !== s.on ? "changes" : "";
+          return `<tr>${sites.length > 1 ? `<td class="muted">${i + 1}</td>` : ""}<td>${esc(s.name)}</td><td>${s.pKa < 0 ? "&lt; 0" : s.pKa.toFixed(1)}</td><td><span class="seg">${[true, false].map((v) => `<button type="button" data-i="${i}" data-v="${v ? 1 : 0}"${on(s) === v ? ' class="on"' : ""}>${label(s, v)}</button>`).join("")}</span></td><td class="muted small">${note}</td></tr>`;
+        }).join("")}</table>`;
+      };
+      const setPH = (v: number) => { if (!isFinite(v)) return; lastPH = Math.min(14, Math.max(0, v)); r.value = String(lastPH); if (document.activeElement !== n) n.value = String(lastPH); fill(); };
+      r.addEventListener("input", () => setPH(parseFloat(r.value)));
+      n.addEventListener("input", () => setPH(parseFloat(n.value)));
+      n.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); d.close("ok"); } });
+      list.addEventListener("click", (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-i]");
+        if (!b) return;
+        fixed.set(sites[Number(b.dataset.i)].atom, b.dataset.v === "1");
+        fill();
+      });
+      setPH(lastPH);
+      n.value = String(lastPH);
+    },
+  );
+  if (res !== "ok") return;
+  const pH = lastPH, before = clone(ed.doc), work = clone(ed.doc);
+  const n = await protonate(work, (s) => fixed.get(s.atom) ?? s.pKa > pH, ids);
+  if (!n) return toast(`Nothing to change at pH ${pH}`);
+  if (JSON.stringify(before) !== JSON.stringify(ed.doc)) return; // edited meanwhile
+  ed.change((d) => Object.assign(d, work));
+  toast(`${n} group${n > 1 ? "s" : ""} changed for pH ${pH}. This is an estimate: check the ones that matter.`, 5000);
+}
+
+// ---------------------------------------------------------------- pictures
+
+/** Put a picture in the middle of the view, selected. */
+async function placePicture(uri: string) {
+  const { w, h } = await pictureSize(uri);
+  const key = addPicture(uri), r = svg.getBoundingClientRect();
+  const c = ed.toDoc({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+  // about 12 bond lengths on its longer side, and never larger than the view
+  const side = Math.min(12, (Math.min(r.width, r.height) * 0.8) / (ed.zoom * ed.doc.style.bondLength)), k = side / Math.max(w, h);
+  let id = 0;
+  ed.change((d) => { id = newId(d); d.arrows.push({ id, kind: "shape", shape: "image", pic: key, x1: c.x - (w * k) / 2, y1: c.y - (h * k) / 2, x2: c.x + (w * k) / 2, y2: c.y + (h * k) / 2 }); });
+  ed.setTool({ kind: "select" });
+  ed.clearSelection(false);
+  ed.sel.arrows.add(id);
+  ed.render();
+  ed.onChange("sel");
+}
+
+async function pickPicture(): Promise<string | null> {
+  try {
+    const f = await openFile(PICTURE_FILTERS);
+    if (!f) return null;
+    if (f.picture) return f.picture;
+    await openText(f.name, f.text); // one of our own figures
+  } catch (err) { toast(`Could not read the picture: ${(err as Error).message}`, 6000); }
+  return null;
+}
+
+async function insertPicture() {
+  const uri = await pickPicture();
+  if (uri) await placePicture(uri);
+}
+
+/** A picture with no drawing inside was opened: place it, or read the structure in it. */
+async function usePicture(uri: string, name: string) {
+  const res = await dialog(
+    `<h2>${esc(name)}</h2><img class="preview" src="${uri}" alt="">
+     <p>This picture has no mechdraw drawing inside. What would you like to do with it?</p>
+     <div class="actions"><button value="">Cancel</button><button value="read">Read its structure…</button><button value="place" class="primary">Place it on the page</button></div>`,
+  );
+  if (res === "place") await placePicture(uri);
+  else if (res === "read") await pictureToStructure(uri);
+}
+
+// files dropped on the page: drawings open, pictures are placed
+svg.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files[0];
+  if (!f || document.querySelector("dialog[open]")) return;
+  try {
+    const o = await readDropped(f);
+    if (o.picture) await placePicture(o.picture); else await openText(o.name, o.text);
+  } catch (err) { toast(`Could not open ${f.name}: ${(err as Error).message}`, 6000); }
+});
+
+/**
+ * Read a structure from a picture: the picture and what was read stand side by side, what is uncertain
+ * is numbered on the picture, and a frame drawn on the picture reads only that part.
+ */
+async function pictureToStructure(given?: string, on?: Arrow) {
+  const uri = given ?? (await pickPicture());
+  if (!uri) return;
+  const [{ recognise }, { checkStructure: check, formulaOf }, img] = await Promise.all([import("./ocsr/recognise"), import("./chem/rdkit"), loadImage(uri)]);
+  let got: Doc | null = null, crop: { x: number; y: number; w: number; h: number } | null = null, turn = 0;
+  const res = await dialog(
+    `<h2>Structure from a picture</h2>
+     <div class="read">
+       <figure><figcaption>Picture <span class="muted">· drag a frame to read only that part</span></figcaption><div class="shot"><div><img src="${uri}" alt="" draggable="false"><svg></svg></div></div></figure>
+       <figure><figcaption>What was read <span class="muted formula"></span></figcaption><div class="result"></div></figure>
+     </div>
+     <div class="doubts"></div>
+     <p class="hint">Compare the two before using the structure, above all wedges, charges and labels. It works best on clean, printed figures with one or a few structures.</p>
+     <div class="actions" style="justify-content:space-between"><button type="button" class="all" hidden>Whole picture</button><span style="display:flex;gap:8px;margin-left:auto"><button value="">Cancel</button><button value="ok" class="primary">Insert</button></span></div>`,
+    (d) => {
+      d.classList.add("wide");
+      const shot = d.querySelector<HTMLElement>(".shot")!, marks = shot.querySelector("svg")!, out = d.querySelector<HTMLElement>(".result")!, list = d.querySelector<HTMLElement>(".doubts")!;
+      const ok = d.querySelector<HTMLButtonElement>("[value=ok]")!, all = d.querySelector<HTMLButtonElement>(".all")!;
+      const W = img.naturalWidth, H = img.naturalHeight, unit = Math.max(W, H) / 100;
+      marks.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      const frame = () => (crop ? `<path class="shade" fill-rule="evenodd" d="M0 0H${W}V${H}H0Z M${crop.x} ${crop.y}h${crop.w}v${crop.h}h${-crop.w}Z"/>` : "");
+      const read = async () => {
+        const me = ++turn, r = crop ?? { x: 0, y: 0, w: W, h: H };
+        all.hidden = !crop;
+        out.innerHTML = `<p class="muted">Reading…</p>`;
+        ok.disabled = true;
+        await new Promise((f) => setTimeout(f, 20));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(r.w)); c.height = Math.max(1, Math.round(r.h));
+        const x = c.getContext("2d", { willReadFrequently: true })!;
+        x.drawImage(img, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+        let found: ReturnType<typeof recognise>;
+        try { found = recognise(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height); }
+        catch (err) { console.error(err); found = { doc: emptyDoc(), doubts: [{ text: "This picture could not be read." }], bond: 1 }; }
+        const wrong = found.doc.atoms.length ? await check(found.doc).catch(() => []) : [];
+        if (me !== turn || !d.open) return;
+        got = found.doc.atoms.length ? { ...found.doc, style: ed.doc.style } : null;
+        ok.disabled = !got;
+        out.innerHTML = got ? toSVG(got, 6).replace(/^<\?xml[^>]*>/, "") : `<p class="muted">No structure found.</p>`;
+        d.querySelector(".formula")!.innerHTML = got ? `· ${formulaOf(got, new Set(got.atoms.map((a) => a.id))).replace(/(\d+)/g, "<sub>$1</sub>")}` : "";
+        const doubts = [...found.doubts.slice(0, 8), ...wrong.slice(0, 3).map((w: { message: string }) => ({ text: w.message, at: undefined }))];
+        let n = 0;
+        const seen = doubts.map((q) => ({ text: q.text, at: q.at, n: q.at ? ++n : 0 }));
+        marks.innerHTML = frame() + seen.map((q) => (q.at ? `<g transform="translate(${r.x + q.at.x} ${r.y + q.at.y}) scale(${unit})"><circle r="2.6"/><text y="1.2">${q.n}</text></g>` : "")).join("");
+        list.innerHTML = seen.length && got ? `<b>Look at these first</b><ul>${seen.map((q) => `<li>${q.n ? `<span class="n">${q.n}</span>` : ""}${esc(q.text)}</li>`).join("")}</ul>` : "";
+      };
+      const at = (e: PointerEvent) => { const b = marks.getBoundingClientRect(); return { x: Math.min(W, Math.max(0, ((e.clientX - b.left) / b.width) * W)), y: Math.min(H, Math.max(0, ((e.clientY - b.top) / b.height) * H)) }; };
+      marks.addEventListener("pointerdown", (e) => {
+        const p = at(e), old = crop;
+        e.preventDefault();
+        marks.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent) => { const q = at(ev); crop = { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(p.x - q.x), h: Math.abs(p.y - q.y) }; marks.innerHTML = frame(); };
+        const up = () => {
+          marks.removeEventListener("pointermove", move);
+          // a click, or a frame too small to hold anything
+          if (crop && crop !== old && Math.min(crop.w, crop.h) < 2 * unit) crop = old;
+          if (crop !== old || !old) void read();
+        };
+        marks.addEventListener("pointermove", move);
+        marks.addEventListener("pointerup", up, { once: true });
+      });
+      all.addEventListener("click", () => { crop = null; void read(); });
+      void read();
+    },
+  );
+  turn++;
+  if (res !== "ok" || !got) return;
+  const doc = got as Doc;
+  if (on) {
+    // under the picture it came from, so the two can be compared on the page
+    const b = bounds(doc.atoms);
+    ed.insertDoc(doc, (on.x1 + on.x2) / 2 - (b.x0 + b.x1) / 2, Math.max(on.y1, on.y2) + 1.2 - b.y0);
+    ed.setTool({ kind: "select" });
+  } else placeTemplate({ id: "", name: "", doc } as Template);
+  toast("Structure inserted. Compare it with the original before you use it.", 5000);
 }
 
 // ---------------------------------------------------------------- mechanism script
@@ -1365,6 +1669,7 @@ function selectionPanel(p: HTMLElement, atoms: Atom[], bonds: Bond[]) {
   }
   if (atoms.length) moleculeInfo(p, ed.selectedAtomIds());
   const texts = ed.doc.texts.filter((t) => ed.sel.texts.has(t.id));
+  if (texts.length === 1 && texts[0].cpd) compoundRows(p, texts[0]);
   if (texts.length) textPanel(p, texts);
   const arrowsSel = [...ed.doc.arrows.filter((a) => ed.sel.arrows.has(a.id)), ...ed.doc.curves.filter((k) => ed.sel.curves.has(k.id)), ...ed.doc.arcs.filter((a) => ed.sel.arcs.has(a.id))];
   if (arrowsSel.length) arrowPanel(p, arrowsSel);
@@ -1463,6 +1768,86 @@ function numField(value: number, min: number, max: number, step: number, onSet: 
   return n;
 }
 
+/** Conditions typed on the arrow itself, so they stay centred on it. */
+function conditionRows(p: HTMLElement, a: Arrow) {
+  for (const [k, label, hint] of [["above", "Above", "Pd(PPh3)4, K2CO3"], ["below", "Below", "DMF, 80 °C, 12 h"]] as const) {
+    const t = document.createElement("textarea");
+    t.rows = 2;
+    t.value = a[k] ?? "";
+    t.placeholder = hint;
+    t.dataset.cond = k;
+    t.title = "Formulas get their subscripts by themselves. _x and ^x for others, **bold**, *italic*. Enter for a new line.";
+    t.addEventListener("keydown", (e) => e.stopPropagation());
+    // shown on the arrow while typing; one undo step for each time the box is used
+    let started = false;
+    t.addEventListener("focus", () => (started = false));
+    t.addEventListener("input", () => {
+      const x = ed.doc.arrows.find((y) => y.id === a.id);
+      if (!x) return;
+      if (!started) { ed.history.push(ed.doc); started = true; ed.dirty = true; renderTopbar(); updateTitle(); }
+      if (t.value.trim()) x[k] = t.value; else delete x[k];
+      ed.render();
+      clearTimeout(autosaveTimer);
+      autosaveTimer = window.setTimeout(autosave, 400);
+    });
+    p.appendChild(row(label, t));
+  }
+  p.appendChild(row("Text size (pt)", numField(a.ts ?? ed.doc.style.captionSize, 4, 36, 0.5, (v) => ed.change((d) => { const x = d.arrows.find((y) => y.id === a.id); if (x) x.ts = v === d.style.captionSize ? undefined : v; }))));
+  const swap = Object.assign(document.createElement("button"), { textContent: "Swap above and below", className: "small-btn" });
+  swap.addEventListener("click", () => ed.change((d) => { const x = d.arrows.find((y) => y.id === a.id); if (x) [x.above, x.below] = [x.below, x.above]; }));
+  p.appendChild(row("", swap));
+}
+
+function picturePanel(p: HTMLElement, pics: Arrow[]) {
+  const first = pics[0];
+  p.appendChild(row("Width (cm)", numField((Math.abs(first.x2 - first.x1) * ed.doc.style.bondLength) / 72 * 2.54, 0.5, 20, 0.1, (v) => ed.change(() => pics.forEach((a) => {
+    const w = Math.abs(a.x2 - a.x1) || 1, h = Math.abs(a.y2 - a.y1), to = (v / 2.54) * 72 / ed.doc.style.bondLength;
+    const x = Math.min(a.x1, a.x2), y = Math.min(a.y1, a.y2);
+    Object.assign(a, { x1: x, y1: y, x2: x + to, y2: y + (h * to) / w });
+  })))));
+  p.appendChild(row("Opacity (%)", numField(Math.round((first.opacity ?? 1) * 100), 5, 100, 5, (v) => ed.change(() => pics.forEach((a) => (a.opacity = v >= 100 ? undefined : v / 100))))));
+  const btns = Object.assign(document.createElement("div"), { className: "btnrow" });
+  const add = (label: string, title: string, fn: () => void) => {
+    const b = Object.assign(document.createElement("button"), { textContent: label, title, className: "small-btn" });
+    b.addEventListener("click", fn);
+    btns.appendChild(b);
+  };
+  add("Lock", "Draw over the picture without moving it. Edit → Unlock pictures frees it again.", () => { ed.change(() => pics.forEach((a) => (a.lock = true))); ed.clearSelection(); toast("Locked. Edit → Unlock pictures frees it again."); });
+  if (pics.length === 1) add("Read structure…", "Turn the chemical structure in this picture into an editable drawing", () => void pictureToStructure(pictureData(pics[0].pic), pics[0]));
+  add("Original proportions", "Undo any stretching", async () => {
+    const sizes = await Promise.all(pics.map((a) => pictureSize(pictureData(a.pic) ?? "").catch(() => null)));
+    ed.change(() => pics.forEach((a, i) => { const s = sizes[i]; if (s) Object.assign(a, { y1: Math.min(a.y1, a.y2), y2: Math.min(a.y1, a.y2) + (Math.abs(a.x2 - a.x1) * s.h) / s.w }); }));
+  });
+  add("Send to back", "Put it under the other pictures", () => ed.change((d) => (d.arrows = [...d.arrows.filter((a) => pics.includes(a)), ...d.arrows.filter((a) => !pics.includes(a))])));
+  p.appendChild(row("", btns));
+  p.appendChild(Object.assign(document.createElement("div"), { className: "hint", textContent: "Pictures lie under the drawing. Drag a corner to resize; Shift stretches." }));
+}
+
+/** Which compound a number stands for. */
+function compoundRows(p: HTMLElement, t: TextBox) {
+  const now = compoundNumbers(ed.doc), mine = now.get(t.id) ?? "";
+  p.appendChild(h3(`Compound ${mine}`));
+  const sel = document.createElement("select");
+  sel.appendChild(new Option("A compound of its own", ""));
+  const seen = new Set<string>([mine]);
+  const others = numbered(ed.doc).filter((o) => o.id !== t.id && !seen.has(now.get(o.id)!) && seen.add(now.get(o.id)!));
+  for (const o of others) sel.appendChild(new Option(`The same as ${now.get(o.id)}`, `same ${o.id}`));
+  const roots = new Set<number>();
+  for (const o of others) if (!roots.has(o.cpd.n)) { roots.add(o.cpd.n); sel.appendChild(new Option(`A variant of ${now.get(o.id)!.replace(/[a-z]+$/, "")} (a, b…)`, `var ${o.id}`)); }
+  const cur = t.cpd!;
+  const same = others.find((o) => o.cpd.n === cur.n && o.cpd.v === cur.v), kin = others.find((o) => o.cpd.n === cur.n);
+  sel.value = same ? `same ${same.id}` : kin ? `var ${others.find((o) => o.cpd.n === cur.n)!.id}` : "";
+  sel.addEventListener("change", () => ed.change((d) => {
+    const x = d.texts.find((y) => y.id === t.id)!, [how, id] = sel.value.split(" "), o = d.texts.find((y) => y.id === Number(id));
+    if (how === "same" && o?.cpd) { x.cpd!.n = o.cpd.n; x.cpd!.v = o.cpd.v; }
+    else if (how === "var" && o) makeVariant(d, x, o);
+    else { x.cpd!.n = newCompound(); delete x.cpd!.v; }
+  }));
+  p.appendChild(row("This is", sel));
+  p.appendChild(row("First number", numField(ed.doc.firstCpd ?? 1, 1, 200, 1, (v) => ed.change((d) => (d.firstCpd = Math.round(v) === 1 ? undefined : Math.round(v))))));
+  p.appendChild(Object.assign(document.createElement("div"), { className: "hint", textContent: "Numbers follow the order on the page, left to right and top to bottom. Double-click to add words around the number, such as (92%)." }));
+}
+
 const ARROW_KINDS: [Arrow["kind"], string][] = [
   ["reaction", "Forward"], ["equilibrium", "Equilibrium"], ["unequal", "Unequal equilibrium"], ["resonance", "Resonance"], ["retro", "Retrosynthesis"],
   ["noreaction", "No reaction"], ["bent", "Bent"], ["dipole", "Dipole"], ["half", "Half head"], ["line", "Line"],
@@ -1479,6 +1864,9 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
   p.appendChild(h3(title));
   const first = arrows[0];
   const set = (fn: () => void) => ed.change(fn);
+  if (arrows.length === 1 && straight.length === 1) conditionRows(p, straight[0]);
+  const pics = shapes.filter((a) => a.shape === "image");
+  if (pics.length && pics.length === arrows.length) return picturePanel(p, pics);
   if (straight.length && straight.length === arrows.length) {
     const kind = document.createElement("select");
     for (const [k, l] of ARROW_KINDS) kind.appendChild(new Option(l, k, false, straight.every((a) => a.kind === k)));
@@ -1797,12 +2185,14 @@ function moleculeInfo(p: HTMLElement, atomIds: Set<number>) {
       box.innerHTML = `<div class="row"><label>Name</label><span class="cname">…</span></div>
         <div class="row"><label>Formula</label><span data-copy="${esc(info.formula)}">${formulaHTML(info.formula)}</span></div>
         <div class="row"><label>Mol. wt.</label><span data-copy="${info.mw.toFixed(3)}">${info.mw.toFixed(3)} g/mol</span></div>
+        <div class="row stereo" hidden><label>Stereo</label><span></span></div>
         <div class="row"><label>SMILES</label><span class="mono" data-copy="${esc(info.smiles)}">${esc(info.smiles)}</span></div>
         ${info.inchi ? `<div class="stack"><label>InChI</label><span class="mono" data-copy="${esc(info.inchi)}">${esc(info.inchi)}</span></div>` : ""}
         ${info.inchikey ? `<div class="stack"><label>InChIKey</label><span class="mono" data-copy="${esc(info.inchikey)}">${esc(info.inchikey)}</span></div>` : ""}
         ${ea ? `<div class="stack"><label>Elemental analysis</label><span data-copy="Anal. Calcd for ${esc(info.formula)}: ${ea}.">Anal. Calcd for ${formulaHTML(info.formula)}: ${ea}.</span></div>` : ""}`;
       copyable(box);
       showName(box.querySelector<HTMLElement>(".cname")!, info.inchikey, frags.length, token);
+      void showStereo(box.querySelector<HTMLElement>(".stereo")!, ids, token);
     })
     .catch(() => {
       if (token === infoToken) box.textContent = "RDKit could not interpret this structure (see Check drawing).";
@@ -2035,7 +2425,13 @@ function contextMenu(hit: Hit, e: MouseEvent) {
     );
   } else if (hit?.kind === "arrow") {
     const ar = ed.doc.arrows.find((x) => x.id === hit.id)!;
-    items.push(
+    if (ar.shape === "image") items.push(
+      { label: "Read the structure in it…", action: () => void pictureToStructure(pictureData(ar.pic), ar) },
+      { label: "Lock", action: () => ed.change(() => (ar.lock = true)) },
+      { label: "Delete", action: () => ed.change((d) => (d.arrows = d.arrows.filter((x) => x.id !== ar.id))) },
+    );
+    else items.push(
+      ...(ar.kind === "shape" ? [] : [{ label: "Conditions…", action: () => editConditions(ar.id) }]),
       { label: "Dashed", checked: !!ar.dash, action: () => ed.change(() => (ar.dash = !ar.dash || undefined)) },
       { label: "Type", sub: (["reaction", "equilibrium", "resonance", "retro", "line"] as const).map((k) => ({ label: k, checked: ar.kind === k, action: () => ed.change(() => (ar.kind = k)) })) },
       { label: "Reverse", action: () => ed.change(() => Object.assign(ar, { x1: ar.x2, y1: ar.y2, x2: ar.x1, y2: ar.y1 })) },
@@ -2053,6 +2449,8 @@ function contextMenu(hit: Hit, e: MouseEvent) {
         { label: "Colour", sub: [{ el: swatches(colourSelection) }] },
         { label: "Highlight", sub: [{ el: swatches(highlightSelection, true, HALO_COLOURS) }] },
         { label: "Shade rings", sub: [{ el: swatches((c) => shadeRings(ringsInSelection(), c, fillGradient), true, RING_COLOURS) }] },
+        { label: "Number compounds", action: numberCompounds },
+        { label: "Protonate at a pH…", action: () => void protonateDialog() },
         { label: "Clean up structure", action: cleanUp },
         { label: "Fit bonds to style length", action: () => ed.normaliseBondLength() },
         { label: "Align", sub: [
@@ -2181,7 +2579,8 @@ function editText(t: TextBox, isNew: boolean) {
       } else renderPanel();
     } else if (v !== t.text) {
       ed.change((d) => {
-        if (v) d.texts.find((x) => x.id === t.id)!.text = v;
+        const mine = d.texts.find((x) => x.id === t.id)!;
+        if (v) retyped(mine, v, mine.cpd ? compoundNumbers(d).get(t.id)! : "");
         else d.texts = d.texts.filter((x) => x.id !== t.id);
       });
     }
@@ -2317,6 +2716,10 @@ async function cycleDialog() {
     ed.setTool({ kind: "select" });
     ed.fitView();
     return;
+  }
+  // conditions written on the arrows become captions, which the arcs can take over
+  if (ed.doc.arrows.some((a) => ed.sel.arrows.has(a.id) && (a.above || a.below))) {
+    ed.change((d) => { for (const id of detachConditions(d, d.arrows.filter((a) => ed.sel.arrows.has(a.id)))) ed.sel.texts.add(id); });
   }
   const L = ed.doc.style.bondLength;
   // reaction arrows between the chosen species give way to the arcs, which take over their words
@@ -2609,14 +3012,17 @@ async function checkStructure() {
   const steps = !path?.steps ? "" : path.issues.length
     ? `<h3>From one step to the next</h3><ul class="steps">${path.issues.map((x, i) => `<li><b>${esc(x.step)}</b> ${esc(x.message)} <button type="button" class="link" data-step="${i}">Show</button></li>`).join("")}</ul><p style="color:var(--muted);font-size:12px">These steps are marked in violet on their arrows. Click a mark to read it again; it goes when the step adds up.</p>`
     : `<h3>From one step to the next</h3><p>${path.steps === 1 ? "The step adds" : `All ${path.steps} steps add`} up: atoms, charge and curved arrows agree with what comes in and goes out.</p>`;
+  const st = await stereoLabels(ed.doc, ids).catch(() => null), open = st ? undefinedCentres(st) : [];
+  const stereo = !open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`;
   markSteps(path);
   let showStep = -1;
   await dialog(
-    `<h2>Structure check</h2>${all.length ? `<ul>${all.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : `<p>No problems found in the structures. RDKit accepts every molecule.</p>`}${steps}
+    `<h2>Structure check</h2>${all.length ? `<ul>${all.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : `<p>No problems found in the structures. RDKit accepts every molecule.</p>`}${stereo}${steps}
      <p style="color:var(--muted);font-size:12px">Atoms marked “Don't check” (fragments, transition states, text labels) are skipped.</p>
      <div class="actions"><button value="ok" class="primary">OK</button></div>`,
     (d) => {
       if (steps) d.classList.add("wide");
+      d.querySelector("[data-open]")?.addEventListener("click", () => { d.close(); ed.selectAtoms(open); });
       d.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((b) => b.addEventListener("click", () => { showStep = Number(b.dataset.step); d.close(); }));
     },
   );
@@ -2670,18 +3076,12 @@ ed.onStepMark = showStepIssue;
 // ---------------------------------------------------------------- files
 
 function serialise(): string {
-  return JSON.stringify({ app: "mechdraw", ...wholeDoc() }, null, 1);
+  return JSON.stringify({ app: "mechdraw", ...packPictures(wholeDoc()) }, null, 1);
 }
 
 function loadText(name: string, text: string): Doc | null {
   const ext = name.split(".").pop()?.toLowerCase();
-  if (ext === "mechdraw" || text.trimStart().startsWith("{")) {
-    const o = JSON.parse(text);
-    delete o.app;
-    const d = { ...emptyDoc(), ...o } as Doc;
-    d.style = { ...emptyDoc().style, ...o.style };
-    return d;
-  }
+  if (ext === "mechdraw" || text.trimStart().startsWith("{")) return parseDrawing(text);
   if (ext === "cdxml" || text.includes("<CDXML")) return readCDXML(text, ed.doc.style);
   return null;
 }
@@ -2698,8 +3098,18 @@ async function newDoc(): Promise<boolean> {
 }
 
 async function openDoc() {
-  const f = await openFile();
-  if (f) await openText(f.name, f.text, f.path);
+  try {
+    const f = await openFile();
+    if (f) await openOpened(f);
+  } catch (err) {
+    toast(`Could not open the file: ${(err as Error).message}`, 6000);
+  }
+}
+
+/** Open a file that was read: a drawing replaces this one; a plain picture is placed or read as a structure. */
+async function openOpened(f: import("./io/files").OpenedFile) {
+  if (f.picture) await usePicture(f.picture, f.name);
+  else await openText(f.name, f.text, f.path);
 }
 
 async function openText(name: string, text: string, path?: string) {
@@ -2742,8 +3152,9 @@ async function openText(name: string, text: string, path?: string) {
 }
 
 async function insertFile() {
-  const f = await openFile();
+  const f = await openFile().catch((err) => { toast(`Could not read the file: ${(err as Error).message}`, 6000); return null; });
   if (!f) return;
+  if (f.picture) return usePicture(f.picture, f.name);
   try {
     const { isScript } = await import("./mechanism/script");
     if (/\.mech$/i.test(f.name) || isScript(f.text)) {
@@ -2757,24 +3168,9 @@ async function insertFile() {
     }
     const d = loadText(f.name, f.text);
     if (!d) return insertChemText(f.text);
-    // merge another drawing into this one
-    ed.history.push(ed.doc);
-    const off = ed.doc.atoms.length ? Math.max(...ed.doc.atoms.map((a) => a.x)) + 2 - Math.min(...d.atoms.map((a) => a.x), 0) : 0;
-    const map = new Map<number, number>();
-    const added: number[] = [];
-    for (const a of d.atoms) { const id = newId(ed.doc); map.set(a.id, id); added.push(id); ed.doc.atoms.push({ ...a, id, x: a.x + off }); }
-    for (const b of d.bonds) ed.doc.bonds.push({ ...b, id: newId(ed.doc), a: map.get(b.a)!, b: map.get(b.b)! });
-    for (const t of d.texts) ed.doc.texts.push({ ...t, id: newId(ed.doc), x: t.x + off });
-    for (const a of d.arrows) ed.doc.arrows.push({ ...a, id: newId(ed.doc), x1: a.x1 + off, x2: a.x2 + off });
-    for (const a of d.arcs) ed.doc.arcs.push({ ...a, id: newId(ed.doc), x: a.x + off });
-    const bmap = new Map<number, number>();
-    d.bonds.forEach((b, i) => bmap.set(b.id, ed.doc.bonds[ed.doc.bonds.length - d.bonds.length + i].id));
-    for (const k of d.curves) {
-      const re = (a: (typeof k)["from"]): (typeof k)["from"] => (a.kind === "point" ? { ...a, x: a.x + off } : a.kind === "atom" ? { ...a, id: map.get(a.id)! } : { kind: "bond", id: bmap.get(a.id)! });
-      ed.doc.curves.push({ ...k, id: newId(ed.doc), from: re(k.from), to: re(k.to) });
-    }
-    ed.afterDocChange();
-    ed.selectAtoms(added);
+    // merge another drawing into this one, to the right of what is there
+    const right = ed.doc.atoms.length ? Math.max(...ed.doc.atoms.map((x) => x.x)) + 2 - Math.min(...d.atoms.map((x) => x.x), 0) : 0;
+    ed.insertDoc(d, right, 0);
     ed.fitView();
   } catch (err) {
     toast(`Could not read ${f.name}: ${(err as Error).message}`, 5000);
@@ -2840,12 +3236,14 @@ function exportDoc() {
 const exportBase = () => base() + (ed.hasSelection ? " (selection)" : "");
 
 async function exportSVG() {
-  await saveFile(exportBase() + ".svg", toSVG(exportDoc()), [{ name: "SVG image", extensions: ["svg"] }]);
+  const doc = exportDoc(), figure = toSVG(doc);
+  await saveFile(exportBase() + ".svg", editableFigures() ? intoSVG(figure, doc) : figure, [{ name: "SVG image", extensions: ["svg"] }]);
 }
 
 async function exportPDF() {
   try {
-    const pdf = await svgToPDF(toSVG(exportDoc()), base());
+    const doc = exportDoc();
+    const pdf = await svgToPDF(toSVG(doc), base(), editableFigures() ? drawingText(doc) : undefined);
     await saveFile(exportBase() + ".pdf", pdf, [{ name: "PDF document", extensions: ["pdf"] }]);
   } catch (err) {
     toast("PDF export failed: " + (err as Error).message, 5000);
@@ -2853,7 +3251,9 @@ async function exportPDF() {
 }
 
 async function exportCDXML() {
-  await saveFile(exportBase() + ".cdxml", writeCDXML(exportDoc()), [{ name: "ChemDraw XML", extensions: ["cdxml"] }]);
+  const doc = exportDoc();
+  if (doc.arrows.some((a) => a.shape === "image")) toast("Pictures aren't included in the ChemDraw file", 4500);
+  await saveFile(exportBase() + ".cdxml", writeCDXML(doc), [{ name: "ChemDraw XML", extensions: ["cdxml"] }]);
 }
 
 async function exportRaster(kind: "png" | "tiff") {
@@ -2869,8 +3269,9 @@ async function exportRaster(kind: "png" | "tiff") {
   );
   if (res !== "ok") return;
   try {
-    const svg = toSVG(exportDoc());
-    const data = kind === "png" ? await svgToPNG(svg, pngOpts.dpi, pngOpts.tr) : await svgToTIFF(svg, pngOpts.dpi, pngOpts.tr);
+    const doc = exportDoc(), svg = toSVG(doc);
+    const png = async () => { const b = await svgToPNG(svg, pngOpts.dpi, pngOpts.tr); return editableFigures() ? intoPNG(b, doc) : b; };
+    const data = kind === "png" ? await png() : await svgToTIFF(svg, pngOpts.dpi, pngOpts.tr);
     await saveFile(`${exportBase()}.${kind === "png" ? "png" : "tif"}`, data, [{ name: `${name} image`, extensions: kind === "png" ? ["png"] : ["tif", "tiff"] }]);
   } catch (err) {
     toast(`${name} export failed: ` + (err as Error).message, 5000);
@@ -2937,6 +3338,15 @@ async function copySmiles() {
 
 async function paste() {
   const text = await readClipboardText();
+  if (!text.trim() && !copying && !copyFailed) {
+    // a picture: our own figure comes back as the drawing it was, any other is placed as a picture
+    const pic = await readClipboardPicture();
+    const drawing = pic && drawingIn(pic.bytes);
+    if (drawing) return void ed.insertDoc(parseDrawing(drawing), 1, 1);
+    if (pic && !pic.own) {
+      try { return await placePicture(await bytesToPicture(pic.bytes)); } catch { /* not a picture we can show */ }
+    }
+  }
   if (text && text.includes("<CDXML")) {
     const d = readCDXML(text, ed.doc.style);
     ed.history.push(ed.doc);
@@ -3007,6 +3417,13 @@ function updateTitle() {
 }
 
 let autosaveTimer = 0;
+/** Keep the session for File ▸ Reopen last session. When the pictures don't fit in the store, the rest is kept. */
+function autosave() {
+  const doc = wholeDoc(), put = (d: Doc) => localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ fileName, filePath, doc: d }));
+  try { put(packPictures(doc)); } catch {
+    try { put(doc); } catch { localStorage.removeItem(AUTOSAVE_KEY); }
+  }
+}
 let chemTimer = 0, docVersion = 0;
 /** After each change, let RDKit look for what valence counting misses (e.g. rings that can't be kekulised). */
 function scheduleChemCheck() {
@@ -3014,6 +3431,7 @@ function scheduleChemCheck() {
   const v = ++docVersion;
   chemTimer = window.setTimeout(async () => {
     const doc = ed.doc;
+    if (doc.stereo) void refreshStereo(doc, v);
     try {
       const { chemProblems } = await chem();
       const found = await chemProblems(doc);
@@ -3033,7 +3451,7 @@ ed.onChange = (what) => {
     renderTopbar();
     updateTitle();
     clearTimeout(autosaveTimer);
-    autosaveTimer = window.setTimeout(() => localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ fileName, filePath, doc: wholeDoc() })), 400);
+    autosaveTimer = window.setTimeout(autosave, 400);
   }
   if (what === "doc" || what === "sel") renderPanel();
   if (what === "tool") renderTools();
@@ -3043,6 +3461,7 @@ ed.onChange = (what) => {
 ed.onContextMenu = contextMenu;
 ed.onEditLabel = editLabel;
 ed.onEditText = editText;
+ed.onEditArrow = editConditions;
 ed.status = (m) => ($("#status").textContent = m);
 $("#problems").addEventListener("click", () => ed.selectAtoms(ed.problems.keys()));
 
@@ -3053,14 +3472,18 @@ window.addEventListener("beforeunload", (e) => {
 // every launch starts with a blank drawing; the last session stays available under File ▸ Reopen last session
 const AUTOSAVE_KEY = "mechdraw.autosave";
 const lastSession = localStorage.getItem(AUTOSAVE_KEY);
-if (lastSession) localStorage.setItem(AUTOSAVE_KEY + ".previous", lastSession);
+if (lastSession) {
+  // moved rather than copied: two sessions with pictures may not fit side by side
+  localStorage.removeItem(AUTOSAVE_KEY);
+  try { localStorage.setItem(AUTOSAVE_KEY + ".previous", lastSession); } catch { localStorage.removeItem(AUTOSAVE_KEY + ".previous"); }
+}
 
 async function reopenLastSession() {
   try {
     const saved = JSON.parse(localStorage.getItem(AUTOSAVE_KEY + ".previous") || "null");
     if (!saved?.doc) return toast("There is no earlier session to reopen");
     if (!(await confirmUnsaved("close"))) return;
-    ed.setDoc({ ...emptyDoc(), ...saved.doc });
+    ed.setDoc(unpackPictures({ ...emptyDoc(), ...saved.doc }));
     fileName = saved.fileName ?? fileName;
     filePath = saved.filePath;
     ed.fitView();
@@ -3089,8 +3512,7 @@ if (isTauri) {
     const openPaths = async (paths: string[]) => {
       const p = paths[paths.length - 1];
       if (!p) return;
-      const o = await readPath(p);
-      await openText(o.name, o.text, o.path);
+      try { await openOpened(await readPath(p)); } catch (err) { toast(`Could not open the file: ${(err as Error).message}`, 6000); }
     };
     await listen<string[]>("open-files", (e) => void openPaths(e.payload));
     // quitting (Cmd+Q, Quit, the close button): ask about unsaved work first

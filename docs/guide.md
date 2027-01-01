@@ -17,6 +17,12 @@ Reference for all features and keyboard shortcuts. On Windows and Linux, use Ctr
 - **Catalytic cycles**: select the intermediates and press the cycle button. They are placed around a circle, clockwise from the top, and joined by thick grey arcs with gaps at each station. Arcs can be made thicker, thinner, longer or shorter, recoloured, or have their heads removed from the right-click menu. *Reverse direction* in the panel turns an arrow round in its place.
 - Dashed lines for stage dividers, captions with a grey pill or box behind them (TURN-OVER), H-bonds (dotted bond tool) and the curved arrow tool with free ends for substrates going in and products coming out.
 
+## Conditions, compound numbers and pictures
+
+- **Conditions on an arrow**: double-click a reaction arrow, or select it, and type under *Above* and *Below* in the panel (reagents, solvent, temperature). The text stays centred on the arrow and moves with it; the numbers in formulas such as K2CO3 are lowered.
+- **Compound numbers** (Structure ▸ Number compounds): a bold **1**, **2**, **3** under each molecule. The numbers follow the reading order of the page and are worked out again when a compound is added, moved or deleted. In the panel a number can become a variant of another compound (**2a**, **2b**), and text can be added around it: **2** (92%).
+- **Pictures** (Insert ▸ Picture…, drop a file on the page, or paste): PNG, JPEG and other formats, for an active site made in PyMOL for example. A picture lies under the drawing. Drag a corner to resize it, and use the panel for its width in centimetres, its opacity and *Lock*, which lets you draw over it. Edit ▸ Unlock pictures frees it again.
+
 ## Editing like ChemDraw
 
 - Select tool (V): click, Shift-click, drag a box, Alt-drag a lasso; double-click selects a whole molecule. A selection shows handles to resize (corners) and rotate (top). Turn on *Resize lines & text too* in the side panel to scale a selection as a picture.
@@ -34,6 +40,9 @@ Presets for ACS Document 1996 (14.4 pt bonds, 0.6 pt lines, 10 pt Arial), RSC, W
 
 - Insert SMILES, molfiles, SDF or InChI (⌘I, or paste).
 - **Clean up** redraws selected molecules with tidy 2D coordinates, keeping their position, orientation and wedges.
+- **Stereo labels** (Structure ▸ Stereo labels): R, S, E and Z beside the centres and double bonds. A centre that no wedge defines gets an orange **?**, which is not exported; *Check drawing* and the Identity card list these centres too.
+- **Protonate at a pH** (Structure ▸ Protonate at a pH…): lists the acidic and basic groups of the selected molecules with a typical pKa and the charge at the pH you choose. Change any of them by hand before applying. The pKa values are estimates for water; they can shift by several units inside an active site.
+- **Structure from a picture** (Insert ▸ Structure from a picture…, or *Read structure…* on a picture already on the page): turns a printed structure into an editable one, on this computer. The picture and the result are shown side by side, with the doubtful spots numbered. Drag a frame to read one structure of a larger figure. Always compare the two before using the result. It reads clean line drawings with letters in a normal typeface; photographs, handwriting, curved arrows and labels with long names are not read.
 - The side panel shows formula, mass, canonical SMILES and InChIKey of the selected molecule.
 
 ## Files
@@ -55,6 +64,7 @@ Presets for ACS Document 1996 (14.4 pt bonds, 0.6 pt lines, 10 pt Arial), RSC, W
 - **Ring shading:** select a ring (or right-click one of its bonds) and pick a colour under *Shade rings*, flat or as a radial gradient.
 - **Highlights:** a soft halo behind any atoms and bonds, in any colour. **Structure → Highlight a group…** finds a group everywhere in the drawing (ester, amide, peptide bond, carbamate, urea, thioester, carbonate, anhydride, acid, phosphate ester, acetal, imine, isocyanate, thiol, disulfide, aromatic ring) or any SMARTS pattern, including groups inside labels such as CO2Me.
 - Exports **PDF** (vector, fonts embedded), SVG (vector), **TIFF** (LZW) and PNG at 300/600/1200 dpi with the resolution stored in the file, MOL, SDF and SMILES. Group abbreviations are expanded into full structures in chemical exports.
+- **Figures that open again**: exported PDF, SVG and PNG files carry the drawing inside, so opening or dropping one in mechdraw brings back the editable original. Anyone who gets the file can do the same; turn it off in File ▸ Export ▸ *Keep PDF, SVG and PNG editable in mechdraw*. The drawing is lost when another program saves the file again.
 - Exports ChemDraw **CDXML**: molecules with labels, charges, wedges and colours, captions (with their pill backgrounds), reaction arrows, and curved arrows and cycle arcs as Bézier curves with arrowheads, so they stay editable in ChemDraw.
 - **Draw next step** (Mechanism section, Structure menu, ⌘↩): follows the curved arrows on the selected species and draws what they give, beside it with a reaction arrow or at the next free place.
 - **Check from step to step**: *Check drawing* also compares each species with the next, over a whole cycle or scheme. Atoms and charge must balance with what the side arrows bring in and take out (EtOH, H₂O, H⁺ or a drawn structure).

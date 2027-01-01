@@ -62,7 +62,7 @@ export function svgSize(svg: string): { w: number; h: number } {
   return { w: parseFloat(m[1]), h: parseFloat(m[2]) };
 }
 
-export async function svgToPDF(svg: string, title = "mechdraw figure"): Promise<Uint8Array> {
+export async function svgToPDF(svg: string, title = "mechdraw figure", drawing?: string): Promise<Uint8Array> {
   const converted = withPdfFont(svg);
   const used = fontsUsed(converted);
   const [{ jsPDF }, fonts] = await Promise.all([
@@ -78,6 +78,15 @@ export async function svgToPDF(svg: string, title = "mechdraw figure"): Promise<
   }
   pdf.setFont("LiberationSans", "normal");
   pdf.setProperties({ title, creator: "mechdraw" });
+  if (drawing) {
+    // the drawing itself, as an object no page refers to: viewers skip it, mechdraw finds it again
+    const internal = pdf.internal as unknown as { events: { subscribe(e: string, f: () => void): void }; newObject(): number; write(s: string): void };
+    internal.events.subscribe("postPutResources", () => {
+      internal.newObject();
+      internal.write(`(${drawing})`);
+      internal.write("endobj");
+    });
+  }
   const el = new DOMParser().parseFromString(converted, "image/svg+xml").documentElement;
   // svg2pdf reads computed styles, so the SVG must be in the document while it is converted
   const host = document.createElement("div");

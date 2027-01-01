@@ -8,12 +8,18 @@ import { IS_MAC } from "../platform";
 
 const DPI = 300;
 
+/** Width and height of the figure we copied last, to know our own picture when it comes back. */
+let ownSize = "";
+const pngSize = (b: Uint8Array) => (b[0] === 0x89 ? Array.from(b.subarray(16, 24)).join() : "");
+
 /** Rejects when the clipboard can't take the figure. Call it straight from a click or key press. */
 export async function copyFigure(svg: string): Promise<void> {
+  ownSize = "";
   if (isTauri && IS_MAC) {
     try {
       const [pdf, png] = await Promise.all([svgToPDF(svg), svgToPNG(svg, DPI, true)]);
       const both = new Uint8Array(pdf.length + png.length);
+      ownSize = pngSize(png);
       both.set(pdf);
       both.set(png, pdf.length);
       const { invoke } = await import("@tauri-apps/api/core");
@@ -23,7 +29,7 @@ export async function copyFigure(svg: string): Promise<void> {
       console.warn("Native copy failed, using the browser clipboard", err);
     }
   }
-  const png = svgToPNG(svg, DPI, true).then((b) => new Blob([b as BlobPart], { type: "image/png" }));
+  const png = svgToPNG(svg, DPI, true).then((b) => { ownSize = pngSize(b); return new Blob([b as BlobPart], { type: "image/png" }); });
   await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 }
 
@@ -40,5 +46,26 @@ export async function readClipboardText(): Promise<string> {
     return await navigator.clipboard.readText();
   } catch {
     return "";
+  }
+}
+
+/**
+ * A picture another app put on the clipboard, or null. `own` tells that it is the figure copied from
+ * here, which should be pasted as a drawing instead.
+ */
+export async function readClipboardPicture(): Promise<{ bytes: Uint8Array; own: boolean } | null> {
+  try {
+    let bytes: Uint8Array;
+    if (isTauri && IS_MAC) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      bytes = new Uint8Array(await invoke<ArrayBuffer>("clipboard_picture"));
+    } else {
+      const item = (await navigator.clipboard.read()).find((i) => i.types.some((t) => t.startsWith("image/")));
+      if (!item) return null;
+      bytes = new Uint8Array(await (await item.getType(item.types.find((t) => t.startsWith("image/"))!)).arrayBuffer());
+    }
+    return bytes.length ? { bytes, own: !!ownSize && pngSize(bytes) === ownSize } : null;
+  } catch {
+    return null;
   }
 }

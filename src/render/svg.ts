@@ -7,6 +7,8 @@ import { elementColour } from "../model/elements";
 import { ABBREVIATIONS, reversedLabel } from "../chem/abbreviations";
 import { layoutMarkup, layoutSpans, runsSVG, esc, measure, fontFamily, type Run } from "./text";
 import { shapeSVG } from "./shapes";
+import { conditionBoxes, type ConditionBox } from "./conditions";
+import { pictureData, pictureLive } from "../model/pictures";
 import { modelSVG } from "./model3d";
 import { parseMarkup, type Span } from "../chem/labels";
 
@@ -35,7 +37,13 @@ interface Ctx {
   bbox: Box;
   /** Hybrid bonds whose delocalisation a ring circle or arc already shows: drawn as single lines. */
   marked?: Set<number>;
+  /** Stereo labels to show, per atom. */
+  cip?: Map<number, string>;
+  /** Drawn on screen, not for a file: pictures may use addresses only this page knows. */
+  live?: boolean;
 }
+
+const STEREO = "#1F5FBF", UNDEFINED = "#C77700";
 
 const fmt = (n: number) => (Math.abs(n) < 1e-9 ? "0" : n.toFixed(2));
 
@@ -72,6 +80,12 @@ export function labelDir(idx: Index, a: Atom): number {
   const nb = idx.neighbors(a.id);
   if (!nb.length) return 1;
   const dx = nb.reduce((s, n) => s + (n.x - a.x), 0) / nb.length;
+  if (nb.length > 1 && !a.label) {
+    // bonds on both sides (proline's NH): the H goes where the nearest bond is steeper
+    const flattest = (side: number) => Math.min(90, ...nb.filter((n) => (n.x - a.x) * side > 0.05).map((n) => (Math.atan2(Math.abs(n.y - a.y), Math.abs(n.x - a.x)) * 180) / Math.PI));
+    const l = flattest(-1), r = flattest(1);
+    if (Math.abs(l - r) > 8) return l > r ? -1 : 1;
+  }
   // bonds coming from the right push the tail to the left
   return dx > 0.15 ? -1 : 1;
 }
@@ -124,13 +138,27 @@ export function faced(spans: Span[], a: { bold?: boolean; italic?: boolean; unde
   return spans.map((x) => ({ ...x, bold: x.bold || a.bold, italic: x.italic || a.italic, underline: x.underline || a.underline }));
 }
 
+/** A bond to the upper right (nitro N–O⁻) needs the place of the charge: the sign then sits above the letter. */
+function signOnTop(idx: Index, a: Atom): boolean {
+  if (!a.charge || a.hideCharge || a.label || atomInfo(idx, a).h) return false;
+  const up = idx.neighbors(a.id).map((n) => (Math.atan2(a.y - n.y, n.x - a.x) * 180) / Math.PI);
+  return up.some((t) => t > 8 && t < 62) && !up.some((t) => t > 62 && t < 118);
+}
+
 function layoutAtomLabel(c: Ctx, a: Atom): LabelLayout {
   const { st, L } = c;
   const size = (a.fs ?? st.fontSize) * (a.s ?? 1);
   const { spans: raw, anchor, anchorChars } = atomSpans(c.idx, a);
   const spans = faced(raw, a);
-  const { runs, width } = layoutSpans(spans, size, st.font);
+  const laid = layoutSpans(spans, size, st.font), { runs } = laid;
+  let { width } = laid;
   const ar = runs[anchor] ?? runs[0];
+  const sign = signOnTop(c.idx, a) ? runs[runs.length - 1] : undefined;
+  if (sign && sign !== ar) {
+    width -= sign.w;
+    sign.x = ar.x + (ar.w - sign.w) / 2;
+    sign.dy = -size * 0.72;
+  }
   // centre of the anchor character(s)
   let ax0 = ar.x, ax1 = ar.x + ar.w;
   if (anchorChars[0] === -1) {
@@ -155,6 +183,9 @@ function layoutAtomLabel(c: Ctx, a: Atom): LabelLayout {
   box.atom = letter(ax0, ax1);
   const h = a.label || a.el === "H" ? undefined : runs.find((r) => r.text === "H");
   if (h) { box.h = letter(h.x, h.x + h.w); box.hCount = atomInfo(c.idx, a).h; }
+  box.round = /^[OSCGQ]/.test(a.el) && !a.label;
+  box.signOnly = !a.label && runs.every((r) => r === ar || r.dy < 0);
+  if (sign) grow(c.bbox, px, oy + sign.dy - size * 0.5, 0);
   return { runs, ox, oy, box };
 }
 
@@ -184,6 +215,26 @@ function clipOut(px: number, py: number, qx: number, qy: number, b: Box | undefi
   if (t0 > t1) return atStart ? 0 : 1; // no overlap
   if (atStart) return t0 <= 1e-6 ? Math.min(t1, 1) : 0;
   return t1 >= 1 - 1e-6 ? Math.max(t0, 0) : 1;
+}
+
+/**
+ * Like clipOut, but round the letter itself instead of the label's box: what a bond between two labels
+ * (S=O, P–OH) gets when the boxes would leave nothing of it. Runs past the box where more text is in the way.
+ */
+function clipLetter(px: number, py: number, qx: number, qy: number, b: LabelBox | undefined, atStart: boolean, m: number): number {
+  const loose = clipOut(px, py, qx, qy, b, atStart), l = b?.atom;
+  if (!b || !l) return loose;
+  const cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2, rx = (l.x1 - l.x0) / 2 + m, ry = (l.y1 - l.y0) / 2 + m;
+  // from the far end towards the letter
+  const dx = atStart ? qx - px : px - qx, side = dx > 0 ? b.x1 - l.x1 : l.x0 - b.x0;
+  // (a charge up there is only in the way of bonds that go up)
+  if (Math.abs(dx) > 0.6 * Math.hypot(qx - px, qy - py) && side > 2.5 * m && !(b.signOnly && (atStart ? qy - py : py - qy) > 0)) return loose;
+  // an ellipse for round letters, nearly a rectangle for the others; the line is followed from inside to outside
+  const p = b.round ? 2 : 5, inside = (t: number) => Math.abs((px + (qx - px) * t - cx) / rx) ** p + Math.abs((py + (qy - py) * t - cy) / ry) ** p < 1;
+  let near = atStart ? 0 : 1, far = 0.5;
+  if (!inside(near) || inside(far)) return loose;
+  for (let i = 0; i < 20; i++) { const t = (near + far) / 2; if (inside(t)) near = t; else far = t; }
+  return atStart ? Math.min(loose, far) : Math.max(loose, far);
 }
 
 function line(c: Ctx, x1: number, y1: number, x2: number, y2: number, w: number, col: string, seed: number, extra = ""): string {
@@ -249,16 +300,20 @@ function drawBond(c: Ctx, b: Bond) {
   const ux = (bx - ax) / len, uy = (by - ay) / len;
   const nx = -uy, ny = ux;
   const la = c.labels.get(A.id), lb = c.labels.get(B.id);
+  // between two labels their boxes can use up the whole bond: then go round the letters
+  const tight = !!la && !!lb && clipOut(ax, ay, bx, by, lb, false) - clipOut(ax, ay, bx, by, la, true) < (0.34 * L) / len;
+  const clip = (x1: number, y1: number, x2: number, y2: number, atStart: boolean) =>
+    tight ? clipLetter(x1, y1, x2, y2, atStart ? la : lb, atStart, st.labelMargin * 0.6) : clipOut(x1, y1, x2, y2, atStart ? la : lb, atStart);
   const seg = (x1: number, y1: number, x2: number, y2: number, extra = "", ww = w, seed = b.id * 7) => {
-    const t0 = clipOut(x1, y1, x2, y2, la, true);
-    const t1 = clipOut(x1, y1, x2, y2, lb, false);
+    const t0 = clip(x1, y1, x2, y2, true);
+    const t1 = clip(x1, y1, x2, y2, false);
     const dx = x2 - x1, dy = y2 - y1;
     // a stub left between two crowded labels reads as a stray dot: drop it
     if ((t1 - t0) * Math.hypot(dx, dy) < Math.max(2.2 * ww, st.lineWidth * 3)) return;
     c.parts.push(line(c, x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1, ww, col, seed, extra));
   };
   const d = st.bondSpacing * L * (b.s ?? 1);
-  const t0 = clipOut(ax, ay, bx, by, la, true), t1 = clipOut(ax, ay, bx, by, lb, false);
+  const t0 = clip(ax, ay, bx, by, true), t1 = clip(ax, ay, bx, by, false);
   const sx = ax + (bx - ax) * t0, sy = ay + (by - ay) * t0, ex = ax + (bx - ax) * t1, ey = ay + (by - ay) * t1;
 
   switch (b.style) {
@@ -426,11 +481,13 @@ function drawAtomDecor(c: Ctx, a: Atom) {
   const labelled = c.labels.has(a.id);
   const r = labelled ? size * 0.78 : size * 0.45;
   const dotR = Math.max(0.55, st.lineWidth * 0.95);
-  const decor: { kind: "lp" | "rad" | "charge" | "tag" }[] = [];
+  const decor: { kind: "lp" | "rad" | "charge" | "tag" | "cip" }[] = [];
   for (let i = 0; i < (a.lonePairs ?? 0); i++) decor.push({ kind: "lp" });
   for (let i = 0; i < (a.radical ?? 0); i++) decor.push({ kind: "rad" });
   if (a.charge && !a.hideCharge && !labelled) decor.push({ kind: "charge" });
   if (a.tag) decor.push({ kind: "tag" });
+  const cip = c.cip?.get(a.id);
+  if (cip) decor.push({ kind: "cip" });
   if (!decor.length) return;
   const angs = freeAngles(c, a, decor.length);
   decor.forEach((d, i) => {
@@ -450,6 +507,13 @@ function drawAtomDecor(c: Ctx, a: Atom) {
       const w = measure(txt, s, st.font);
       c.parts.push(`<text x="${fmt(cx - w / 2)}" y="${fmt(cy + s * 0.35)}" font-family="${esc(st.font)}" font-size="${fmt(s)}" fill="${col}">${esc(txt)}</text>`);
       grow(c.bbox, cx, cy, s);
+    } else if (d.kind === "cip") {
+      const s = size * 0.72, { runs, width } = layoutMarkup(cip === "?" ? "?" : `(*${cip}*)`, s, st.font, false);
+      // far enough along its direction for the whole label to clear the bonds
+      const k = r * 0.8 + Math.abs(Math.cos(t)) * width * 0.5 + Math.abs(Math.sin(t)) * s * 0.5;
+      const mx = px + Math.cos(t) * k, my = py + Math.sin(t) * k;
+      c.parts.push(runsSVG(runs, mx - width / 2, my + s * 0.35, st.font, cip === "?" ? UNDEFINED : STEREO));
+      grow(c.bbox, mx - width / 2, my - s * 0.5); grow(c.bbox, mx + width / 2, my + s * 0.5);
     } else {
       const s = size * 0.7;
       const { runs, width } = layoutMarkup(a.tag!, s, st.font, false);
@@ -459,6 +523,37 @@ function drawAtomDecor(c: Ctx, a: Atom) {
     }
   });
 }
+
+/** (E) or (Z) beside the middle of its double bond, on the side with more room. */
+function drawBondStereo(c: Ctx, b: Bond, label: string) {
+  const A = c.idx.atom.get(b.a), B = c.idx.atom.get(b.b);
+  if (!A || !B) return;
+  const { st, L } = c, s = st.fontSize * 0.72;
+  const { runs, width } = layoutMarkup(`(*${label}*)`, s, st.font, false);
+  const len = Math.hypot(B.x - A.x, B.y - A.y) || 1, nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
+  const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+  const room = (f: number) => {
+    const q = { x: mx + nx * f * 0.6, y: my + ny * f * 0.6 };
+    return Math.min(3, ...c.doc.atoms.filter((a) => a !== A && a !== B).map((a) => Math.hypot(a.x - q.x, a.y - q.y)));
+  };
+  const f = (room(1) >= room(-1) ? 1 : -1) * (st.bondSpacing * L + s * 0.25 + Math.abs(nx) * width * 0.5 + Math.abs(ny) * s * 0.5);
+  const x = mx * L + nx * f, y = my * L + ny * f;
+  c.parts.push(runsSVG(runs, x - width / 2, y + s * 0.35, st.font, STEREO));
+  grow(c.bbox, x - width / 2, y - s * 0.5); grow(c.bbox, x + width / 2, y + s * 0.5);
+}
+
+/** A picture placed on the page. */
+function drawPicture(c: Ctx, a: Arrow) {
+  const { L } = c, x = Math.min(a.x1, a.x2) * L, y = Math.min(a.y1, a.y2) * L, w = Math.abs(a.x2 - a.x1) * L, h = Math.abs(a.y2 - a.y1) * L;
+  grow(c.bbox, x, y); grow(c.bbox, x + w, y + h);
+  const href = c.live ? pictureLive(a.pic) : pictureData(a.pic);
+  const box = `x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}"`;
+  if (!href) c.parts.push(`<rect ${box} fill="#EEEEEE" stroke="#999999" stroke-width="0.5"/>`);
+  else c.parts.push(`<image ${box} href="${href}" preserveAspectRatio="none"${a.opacity !== undefined && a.opacity < 1 ? ` opacity="${fmt(a.opacity)}"` : ""}/>`);
+}
+
+/** The conditions beside an arrow, in points: for drawing, clicking and other file formats. */
+export const arrowConditions = (doc: Doc, a: Arrow): ConditionBox[] => conditionBoxes(doc.style, a);
 
 const doc0 = (c: Ctx) => c.doc;
 
@@ -506,6 +601,10 @@ export function textBoxBounds(doc: Doc, t: TextBox): Box {
 function drawArrow(c: Ctx, a: Arrow) {
   const { st, L } = c;
   const col = a.color ?? "#000000";
+  for (const b of conditionBoxes(st, a)) {
+    c.parts.push(b.lines.map((ln) => runsSVG(ln.runs, ln.x, ln.y, st.font, "#000000")).join(""));
+    grow(c.bbox, b.x0, b.y0); grow(c.bbox, b.x1, b.y1);
+  }
   if (a.kind === "shape") {
     const sw = st.lineWidth * (a.s ?? 1) * (a.w ?? 1);
     const x1 = a.x1 * L, y1 = a.y1 * L, x2 = a.x2 * L, y2 = a.y2 * L;
@@ -751,12 +850,12 @@ function drawFill(c: Ctx, f: RingFill) {
   for (const a of pts) grow(c.bbox, a.x * L, a.y * L);
 }
 
-export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, number>): Rendered {
+export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, number>, live = false): Rendered {
   const st = doc.style;
   // atoms shown as 3D models are not drawn in 2D
   const hidden = new Set<number>();
   for (const m of doc.models ?? []) for (const id of m.atoms) hidden.add(id);
-  const c: Ctx = { doc, idx, st, L: st.bondLength, labels: new Map(), parts: [], bbox: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity } };
+  const c: Ctx = { doc, idx, st, L: st.bondLength, labels: new Map(), parts: [], bbox: { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }, live, cip: new Map(doc.stereo?.atoms) };
   const layouts = new Map<number, LabelLayout>();
   for (const a of doc.atoms) {
     if (hidden.has(a.id) || !hasLabel(idx, a)) continue;
@@ -771,6 +870,12 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
       if (b) (c.marked ??= new Set()).add(b.id);
     }
   }
+  const pictures = doc.arrows.filter((a) => a.shape === "image");
+  if (pictures.length) {
+    c.parts.push(`<g class="pictures">`);
+    for (const a of pictures) drawPicture(c, a);
+    c.parts.push(`</g>`);
+  }
   c.parts.push(`<g class="highlights">`);
   // halos and ring shading belong to the 2D drawing: skip them for molecules shown in 3D
   for (const h of doc.highlights ?? []) if (!h.atoms.some((id) => hidden.has(id))) drawHighlight(c, h);
@@ -781,6 +886,10 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
   c.parts.push(`</g><g class="bonds">`);
   for (const b of doc.bonds) if (!hidden.has(b.a) || !hidden.has(b.b)) drawBond(c, b);
   for (const r of doc.rings ?? []) if (!r.atoms.some((id) => hidden.has(id))) drawRingMark(c, r);
+  for (const [id, label] of doc.stereo?.bonds ?? []) {
+    const b = idx.bond.get(id);
+    if (b && !hidden.has(b.a) && !hidden.has(b.b)) drawBondStereo(c, b, label);
+  }
   c.parts.push(`</g><g class="models">`);
   for (const m of doc.models ?? []) {
     const r = modelSVG(doc, m, c.L, morph?.get(m.id) ?? 1);
@@ -800,7 +909,7 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
     drawAtomDecor(c, a);
   }
   c.parts.push(`</g><g class="arrows">`);
-  for (const a of doc.arrows) drawArrow(c, a);
+  for (const a of doc.arrows) if (a.shape !== "image") drawArrow(c, a);
   c.parts.push(`</g><g class="texts">`);
   for (const t of doc.texts) drawText(c, t);
   c.parts.push(`</g><g class="curves">`);
@@ -812,7 +921,8 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
 
 /** A standalone SVG document, cropped to the drawing with a margin (points). */
 export function toSVG(doc: Doc, margin = 4, background?: string): string {
-  const r = renderDoc(doc);
+  // the "?" of an undefined stereocentre is a note to the author, not part of the figure
+  const r = renderDoc(doc.stereo ? { ...doc, stereo: { ...doc.stereo, atoms: doc.stereo.atoms.filter(([, l]) => l !== "?") } } : doc);
   const x0 = r.bbox.x0 - margin, y0 = r.bbox.y0 - margin;
   const w = Math.max(1, r.bbox.x1 - r.bbox.x0 + 2 * margin), h = Math.max(1, r.bbox.y1 - r.bbox.y0 + 2 * margin);
   const bg = background ? `<rect x="${fmt(x0)}" y="${fmt(y0)}" width="${fmt(w)}" height="${fmt(h)}" fill="${background}"/>` : "";

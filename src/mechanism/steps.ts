@@ -2,8 +2,9 @@
 // joins, whether atoms and charge add up with what comes in and goes out, and whether the curved
 // arrows on a species really lead to the one drawn after it.
 
+import { detachConditions } from "../render/conditions";
 import type { Arc, Arrow, Doc } from "../model/types";
-import { Index } from "../model/doc";
+import { Index, clone } from "../model/doc";
 import type { Pt } from "../model/geometry";
 import { segDist } from "../model/geometry";
 import { isElement } from "../model/elements";
@@ -278,6 +279,8 @@ export function arrowPairs(doc: Doc): { arrow: Arrow; from: number; to: number }
 
 /** Compare every species in the drawing with the one its arrow leads to. */
 export async function checkSteps(src: Doc): Promise<StepCheck> {
+  // conditions written on an arrow are read like captions beside it
+  if (src.arrows.some((a) => a.above || a.below)) { src = clone(src); detachConditions(src); }
   const { steps, sides } = stepsIn(src);
   const issues: StepIssue[] = [];
   if (!steps.length || !src.atoms.length) return { steps: 0, issues };

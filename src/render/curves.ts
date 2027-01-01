@@ -42,6 +42,10 @@ export interface LabelBox extends Rect {
   /** The H next to them, without margin, and how many hydrogens it stands for. */
   h?: Rect;
   hCount?: number;
+  /** Nothing but a charge beside the letters. */
+  signOnly?: boolean;
+  /** The letter is a round one (O, S, C). */
+  round?: boolean;
 }
 interface Rect { x0: number; y0: number; x1: number; y1: number }
 

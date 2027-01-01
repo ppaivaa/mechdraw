@@ -30,6 +30,8 @@ The code is TypeScript with no UI framework:
 | `src/styles` | journal drawing presets |
 | `src-tauri` | the desktop app shell (Tauri 2); `tauri.windows.conf.json` and `tauri.linux.conf.json` hold what differs there |
 
+The letter shapes used to read structures from pictures (`src/ocsr/glyphs.ts`) are generated from the Liberation fonts with Playwright: `node scripts/make-glyphs.mjs`.
+
 ## Builds and releases
 
 The apps are built by hand, not after every merge: **Actions** tab, *Mac app* or *Windows and Linux app*, *Run workflow*. A release needs both, from the same commit of `main`. Builds stay in the **Actions** tab for 7 days, for testing.

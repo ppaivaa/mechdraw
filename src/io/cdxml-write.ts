@@ -2,7 +2,7 @@ import type { Arc, Arrow, Atom, Bond, CurvedArrow, Doc, TextBox } from "../model
 import { Index } from "../model/doc";
 import { atomicNumber } from "../model/elements";
 import { parseMarkup, type Span } from "../chem/labels";
-import { atomSpans, hasLabel, labelBoxes, labelDir, onWhite, textBoxBounds } from "../render/svg";
+import { arrowConditions, atomSpans, hasLabel, labelBoxes, labelDir, onWhite, textBoxBounds } from "../render/svg";
 import { curveGeom, type LabelBox } from "../render/curves";
 import { arcBranches, arrowBranches, branchStroke } from "../render/branches";
 import { measure } from "../render/text";
@@ -119,6 +119,12 @@ function writeText(w: Writer, t: TextBox) {
     `<t id="${w.next()}" p="${f(t.x * w.L)} ${f(t.y * w.L + size * 0.35)}" BoundingBox="${f(bb.x0)} ${f(bb.y0)} ${f(bb.x1)} ${f(bb.y1)}" Justification="${just}" CaptionJustification="${just}" LineHeight="auto">${runs(spans, size, w, t.color, t.bold, t.italic, t.underline)}</t>`,
   );
   return parts.join("");
+}
+
+/** Reaction conditions as captions above and below the arrow. */
+function writeConditions(w: Writer, a: Arrow) {
+  return arrowConditions(w.doc, a).map((b) =>
+    writeText(w, { id: 0, x: (b.align === "left" ? b.x0 : b.align === "right" ? b.x1 : (b.x0 + b.x1) / 2) / w.L, y: (b.y0 + b.size * 0.6) / w.L, text: b.text, size: b.size, align: b.align }));
 }
 
 /** A filled rounded rectangle as a closed Bézier curve (background pill behind a caption). */
@@ -292,7 +298,7 @@ export function writeCDXML(doc: Doc): string {
     const A = idx.atom.get(b.a)!, B = idx.atom.get(b.b)!;
     body.push(writeArrow(w, { id: 0, x1: A.x, y1: A.y, x2: B.x, y2: B.y, kind: "line", dash: true, color: b.color }));
   }
-  for (const a of doc.arrows) body.push(writeArrow(w, a), ...writeBranches(w, a));
+  for (const a of doc.arrows) body.push(writeArrow(w, a), ...writeBranches(w, a), ...writeConditions(w, a));
   const boxes = doc.curves?.length ? labelBoxes(doc, idx) : new Map<number, LabelBox>();
   for (const k of doc.curves ?? []) body.push(writeCurve(w, idx, k, boxes));
   const table = ["#FFFFFF", "#000000", ...w.colors]

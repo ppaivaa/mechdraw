@@ -71,6 +71,18 @@ export interface TextBox {
   /** Background shape behind the text (e.g. a grey pill for "TURN-OVER"). */
   box?: "pill" | "rect";
   fill?: string;
+  /** A compound number: its text is worked out from the order of the numbers on the page. */
+  cpd?: CompoundRef;
+}
+
+/** Which compound a number stands for. Numbers with the same `n` share a number; `v` tells 2a from 2b. */
+export interface CompoundRef {
+  n: number;
+  v?: number;
+  /** An atom of the numbered molecule: the number moves and goes with it. */
+  atom?: number;
+  /** What is written around the number, with "#" where it goes, e.g. "**#** (92%)". */
+  fmt: string;
 }
 
 export interface Arrow {
@@ -96,6 +108,15 @@ export interface Arrow {
   shape?: string;
   /** Text on a shape: the repeat count of polymer brackets ("n", "3"). */
   text?: string;
+  /** Reaction conditions beside the arrow, in TextBox markup: reagents above, solvent and temperature below. */
+  above?: string;
+  below?: string;
+  /** Font size of the conditions in points (default: the style's caption size). */
+  ts?: number;
+  /** shape "image": which picture (see model/pictures), how opaque, and whether clicks go through it. */
+  pic?: string;
+  opacity?: number;
+  lock?: boolean;
   /** A side branch for a molecule that joins (in) or leaves (out) the step, e.g. H₂O in, EtOH out. */
   side?: SideBranch;
   /** Put the branches on the other side of the arrow. */
@@ -227,6 +248,11 @@ export interface Model3D {
   fade?: number;
 }
 
+export interface StereoLabels {
+  atoms: [number, string][];
+  bonds: [number, string][];
+}
+
 export interface Doc {
   version: 1;
   atoms: Atom[];
@@ -239,6 +265,12 @@ export interface Doc {
   rings?: RingMark[];
   highlights?: Highlight[];
   models?: Model3D[];
+  /** Stereo labels to draw, by atom and bond id: "R", "S", "E", "Z", or "?" when undefined. Absent = not shown. */
+  stereo?: StereoLabels;
+  /** The number the first numbered compound gets (default 1). */
+  firstCpd?: number;
+  /** Pictures as data URIs, by key. Only in saved files; in memory they live in model/pictures. */
+  pictures?: Record<string, string>;
   style: StyleSpec;
   /** Column width preview in points (0 = none). */
   column: number;
