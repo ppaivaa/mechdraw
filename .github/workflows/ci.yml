@@ -3,9 +3,16 @@ on:
   pull_request:
   push:
     branches: [main]
+    # main only gets merged pull requests, already tested: skip texts and workflows there
+    paths-ignore: ["**.md", "docs/**", ".github/**", LICENSE]
+# a newer push to the same pull request stops the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
