@@ -2,12 +2,15 @@ import type { MainModule, Mol } from "@rdkit/rdkit";
 import type { Doc } from "../model/types";
 import { Index, addAtom, addBond, clone } from "../model/doc";
 import { fromMolblock, toMolblock, splitSDF, ANGSTROM } from "./molfile";
-import { ABBREVIATIONS } from "./abbreviations";
+import { abbrevOf } from "./abbreviations";
 import { atomInfo } from "../model/valence";
+import { kekulise } from "../model/kekule";
 import { angleOf } from "../model/geometry";
 
 // RDKit (WebAssembly, bundled with the app) does the chemistry: parsing SMILES and molfiles,
 // 2D layout, sanitisation checks, canonical SMILES and InChI. It loads lazily on first use.
+
+export { kekulise, localiseRings } from "../model/kekule";
 
 let mod: Promise<MainModule> | null = null;
 
@@ -80,7 +83,7 @@ export async function expandForExport(doc: Doc, atomIds?: Set<number>): Promise<
   const out = clone(doc);
   const ids = new Set(atomIds ?? out.atoms.map((a) => a.id));
   for (const a of [...out.atoms]) {
-    if (!ids.has(a.id) || !a.label || !ABBREVIATIONS[a.label]) continue;
+    if (!ids.has(a.id) || !a.label || !abbrevOf(a.label)) continue;
     for (const id of await expandAbbreviation(out, a.id)) ids.add(id);
   }
   return { doc: out, atomIds: ids };
@@ -89,9 +92,9 @@ export async function expandForExport(doc: Doc, atomIds?: Set<number>): Promise<
 /** Replace an abbreviation atom by its full structure, laid out by RDKit and pointing away from the bond. */
 export async function expandAbbreviation(doc: Doc, atomId: number): Promise<number[]> {
   const a = doc.atoms.find((x) => x.id === atomId);
-  if (!a?.label || !ABBREVIATIONS[a.label]) return [];
+  if (!a?.label || !abbrevOf(a.label)) return [];
   const m = await rdkit();
-  const block = withMol(m, ABBREVIATIONS[a.label].smiles, (mol) => {
+  const block = withMol(m, abbrevOf(a.label)!.smiles, (mol) => {
     mol.set_new_coords(true);
     return mol.get_molblock(JSON.stringify({ kekulize: true }));
   });
@@ -236,7 +239,7 @@ export async function checkStructure(doc: Doc, atomIds?: Set<number>): Promise<C
       const text = log?.get_buffer() ?? "";
       const msgs = text.split("\n").map((s) => s.replace(/^\[[^\]]*\]\s*/, "").trim()).filter((s) => s && !/^Warning: molecule is tagged as 3D/.test(s));
       if (!mol || !mol.is_valid()) issues.push({ fragment: i + 1, message: friendly(msgs.join(" ")) || "RDKit could not sanitise this molecule." });
-      else msgs.forEach((s) => issues.push({ fragment: i + 1, message: s }));
+      else [...new Set(msgs)].filter((s) => !/ambiguous stereochemistry/.test(s)).forEach((s) => issues.push({ fragment: i + 1, message: s }));
       mol?.delete();
     });
   } finally {
@@ -251,71 +254,6 @@ function friendly(msg: string): string {
   const v = /Explicit valence for atom # ?\d+ (\w+),? (\d+)/i.exec(msg);
   if (v) return `${v[1]} has valence ${v[2]}, more than it allows.`;
   return msg;
-}
-
-/**
- * Turn hybrid (1.5) bonds into alternating single and double bonds where possible.
- * Returns the bonds to make double and the atoms that could not get one. Atoms that need a
- * double bond: neutral C, two-connected N, N+ and O+; carbanions/cations, NH, O and S don't.
- */
-export function kekulise(doc: Doc, idx = new Index(doc)): { doubles: Set<number>; unmatched: number[] } {
-  const hyb = doc.bonds.filter((b) => b.order === 1.5);
-  const atoms = new Set(hyb.flatMap((b) => [b.a, b.b]));
-  const degree = (id: number) => (idx.adj.get(id) ?? []).filter((b) => b.style !== "hbond" && b.order !== 0).length;
-  const needs = (id: number) => {
-    const a = idx.atom.get(id)!;
-    if (a.label || a.radical) return false;
-    const q = a.charge ?? 0;
-    if (a.el === "C") return q === 0;
-    // neutral two-connected N (pyridine-like), or N+ that a double bond brings to four bonds (pyridinium, imidazolium N+–H)
-    if (a.el === "N" || a.el === "P") return (q === 0 && degree(id) === 2 && !a.hCount) || (q === 1 && (!a.hCount || degree(id) + a.hCount === 3));
-    if (a.el === "O" || a.el === "S" || a.el === "Se") return q === 1;
-    return false;
-  };
-  const need = [...atoms].filter(needs);
-  const needSet = new Set(need);
-  const nb = new Map<number, { atom: number; bond: number }[]>();
-  for (const b of hyb) {
-    if (!needSet.has(b.a) || !needSet.has(b.b)) continue;
-    nb.set(b.a, [...(nb.get(b.a) ?? []), { atom: b.b, bond: b.id }]);
-    nb.set(b.b, [...(nb.get(b.b) ?? []), { atom: b.a, bond: b.id }]);
-  }
-  const mate = new Map<number, number>();
-  const doubles = new Set<number>();
-  const unmatched: number[] = [];
-  // solve each connected π system on its own, so one impossible ring doesn't flag the others
-  const seen = new Set<number>();
-  for (const root of need) {
-    if (seen.has(root)) continue;
-    const comp: number[] = [];
-    const stack = [root];
-    seen.add(root);
-    while (stack.length) {
-      const x = stack.pop()!;
-      comp.push(x);
-      for (const { atom } of nb.get(x) ?? []) if (!seen.has(atom)) { seen.add(atom); stack.push(atom); }
-    }
-    let budget = 200000;
-    // most constrained atoms first
-    const order = [...comp].sort((x, y) => (nb.get(x)?.length ?? 0) - (nb.get(y)?.length ?? 0));
-    const solve = (i: number): boolean => {
-      if (--budget < 0) return false;
-      while (i < order.length && mate.has(order[i])) i++;
-      if (i >= order.length) return true;
-      const a = order[i];
-      for (const { atom, bond } of nb.get(a) ?? []) {
-        if (mate.has(atom)) continue;
-        mate.set(a, atom); mate.set(atom, a); doubles.add(bond);
-        if (solve(i + 1)) return true;
-        mate.delete(a); mate.delete(atom); doubles.delete(bond);
-      }
-      return false;
-    };
-    if (solve(0) || budget < 0) continue;
-    // the whole π system is wrong, not one atom of it
-    unmatched.push(...comp);
-  }
-  return { doubles, unmatched };
 }
 
 /**
@@ -336,9 +274,10 @@ export async function chemProblems(doc: Doc): Promise<Map<number, string>> {
       let check = doc;
       if (doc.bonds.some((b) => b.order === 1.5 && frag.includes(b.a))) {
         const k = kekulise(doc, idx);
-        const bad = k.unmatched.filter((id) => frag.includes(id));
+        const bad = k.unmatched.filter((id) => frag.includes(id)), needH = k.needH.filter((id) => frag.includes(id));
         if (bad.length) {
-          for (const id of bad) out.set(id, friendly("Can't kekulize"));
+          if (needH.length) for (const id of needH) out.set(id, `This ring works only if ${idx.atom.get(id)!.el} carries an H, as in pyrrole. Type ${idx.atom.get(id)!.el}H on it.`);
+          else for (const id of bad) out.set(id, friendly("Can't kekulize"));
           continue;
         }
         check = clone(doc);
@@ -461,7 +400,7 @@ export async function matchPattern(doc: Doc, smarts: string, atomIds?: Set<numbe
   const ids = new Set(atomIds ?? work.atoms.map((a) => a.id));
   const owner = new Map<number, number>();
   for (const a of [...work.atoms]) {
-    if (!ids.has(a.id) || !a.label || !ABBREVIATIONS[a.label]) continue;
+    if (!ids.has(a.id) || !a.label || !abbrevOf(a.label)) continue;
     for (const id of await expandAbbreviation(work, a.id)) {
       ids.add(id);
       owner.set(id, a.id);

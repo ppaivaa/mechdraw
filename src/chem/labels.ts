@@ -1,5 +1,6 @@
 import { isElement } from "../model/elements";
 import type { Atom } from "../model/types";
+import { condensed, turnedRound } from "./condensed";
 import { ABBREVIATIONS } from "./abbreviations";
 
 /**
@@ -30,6 +31,10 @@ export function interpretLabel(raw: string): Partial<Atom> {
   }
   if (ABBREVIATIONS[text]) return { ...reset, el: "C", label: text };
   for (const [k, v] of Object.entries(ABBREVIATIONS)) if (v.rev === text) return { ...reset, el: "C", label: k };
+  // condensed formulas, as typed or from the far end (H3COOC)
+  if (condensed(text)) return { ...reset, el: "C", label: text };
+  const fwd = turnedRound(text);
+  if (fwd) return { ...reset, el: "C", label: fwd };
   return { ...reset, el: "*", label: text, noCheck: true };
 }
 

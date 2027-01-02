@@ -1,3 +1,5 @@
+import { atomInfo } from "./model/valence";
+import { drawingNotes, idleWedges } from "./model/notes";
 import { SHAPES, SHAPE, shapeIcon, type ShapeGroup } from "./render/shapes";
 import { createRichEditor, type RichEditor, type RichCommand } from "./editor/richtext";
 import "./style.css";
@@ -14,7 +16,7 @@ import { bounds, Index, clone, emptyDoc, newId } from "./model/doc";
 import { segDist } from "./model/geometry";
 import { allStyles, saveUserStyle, COLUMNS, PRESETS } from "./styles/presets";
 import { SYMBOLS, tablePosition, ELEMENT_NAMES, elementColour } from "./model/elements";
-import { ABBREVIATIONS } from "./chem/abbreviations";
+import { abbrevOf } from "./chem/abbreviations";
 import { POCKET, renderDoc, stubLabelBounds, textBoxBounds, toSVG, labelBoxes } from "./render/svg";
 import { fontFamily } from "./render/text";
 import { svgToPNG, svgToTIFF } from "./io/png";
@@ -330,7 +332,7 @@ function groupFlyout(anchor: HTMLElement) {
         const b = document.createElement("button");
         b.className = "grp" + (ed.tool.kind === "group" && ed.tool.label === l ? " on" : "");
         b.innerHTML = groupHTML(l);
-        b.title = ABBREVIATIONS[l]?.smiles ? `${l} (${ABBREVIATIONS[l].smiles.replace("*", "–")})` : l;
+        b.title = abbrevOf(l)?.smiles ? `${l} (${abbrevOf(l)!.smiles.replace("*", "–")})` : l;
         b.addEventListener("click", () => { lastGroup = l; ed.setTool({ kind: "group", label: l }); close(); });
         row.lastElementChild!.appendChild(b);
       }
@@ -821,7 +823,7 @@ async function structureToName() {
 /** Expand every abbreviation label (OMe, CO2H…) in the selection, or in the drawing, into atoms. */
 async function expandSelected() {
   const ids = ed.hasSelection ? ed.selectedAtomIds() : new Set(ed.doc.atoms.map((a) => a.id));
-  const todo = ed.doc.atoms.filter((a) => ids.has(a.id) && a.label && ABBREVIATIONS[a.label]).map((a) => a.id);
+  const todo = ed.doc.atoms.filter((a) => ids.has(a.id) && a.label && abbrevOf(a.label)).map((a) => a.id);
   if (!todo.length) return toast("No abbreviations (OMe, CO2H, Boc…) to expand");
   const { expandAbbreviation } = await chem();
   ed.history.push(ed.doc);
@@ -1401,13 +1403,13 @@ async function drawScript(text: string) {
 async function show3DSelection() {
   const ids = ed.hasSelection ? ed.selectedAtomIds() : undefined;
   const frags = ed.idx.fragments().filter((f) => !ids || f.some((id) => ids.has(id)));
-  const real = frags.filter((f) => f.some((id) => { const a = ed.idx.atom.get(id)!; return a.el !== "*" || ABBREVIATIONS[a.label ?? ""]; }));
+  const real = frags.filter((f) => f.some((id) => { const a = ed.idx.atom.get(id)!; return a.el !== "*" || abbrevOf(a.label ?? ""); }));
   if (!real.length) return toast("Draw or select a molecule first");
   if (real.length > 1 && !ids) return toast("Select the molecule to show in 3D");
   const set = new Set(real.flat());
-  if ([...set].some((id) => { const a = ed.idx.atom.get(id)!; return a.stub || (a.el === "*" && !ABBREVIATIONS[a.label ?? ""]); })) {
+  if ([...set].some((id) => { const a = ed.idx.atom.get(id)!; return a.stub || (a.el === "*" && !abbrevOf(a.label ?? "")); })) {
     toast("Backbone stubs and text labels are left out of the 3D model", 4000);
-    for (const id of [...set]) { const a = ed.idx.atom.get(id)!; if (a.stub || (a.el === "*" && !ABBREVIATIONS[a.label ?? ""])) set.delete(id); }
+    for (const id of [...set]) { const a = ed.idx.atom.get(id)!; if (a.stub || (a.el === "*" && !abbrevOf(a.label ?? ""))) set.delete(id); }
   }
   try {
     const c = await chem();
@@ -1439,8 +1441,8 @@ function seg<T extends string | number>(opts: [T, string, string?][], value: T |
   s.className = "seg";
   for (const [v, l, tip] of opts) {
     const b = document.createElement("button");
-    b.textContent = l;
-    if (tip) b.title = tip;
+    if (l.startsWith("<svg")) b.innerHTML = l; else b.textContent = l;
+    if (tip) { b.title = tip; b.setAttribute("aria-label", tip); }
     if (v === value) b.className = "on";
     b.addEventListener("click", () => onPick(v));
     s.appendChild(b);
@@ -1640,7 +1642,7 @@ function atomPanel(p: HTMLElement, a: Atom) {
   chk.checked = !!a.noCheck;
   chk.addEventListener("change", () => ed.setAtom(a.id, { noCheck: chk.checked || undefined }));
   p.appendChild(row("Don't check", chk));
-  if (a.label && ABBREVIATIONS[a.label]) {
+  if (a.label && abbrevOf(a.label)) {
     const b = document.createElement("button");
     b.textContent = "Expand into atoms";
     b.addEventListener("click", async () => {
@@ -1711,8 +1713,9 @@ function selectionPanel(p: HTMLElement, atoms: Atom[], bonds: Bond[]) {
       if (fills.some(Boolean)) p.appendChild(row("", seg<number>([[0, "flat"], [1, "gradient"]], fills.find(Boolean)!.gradient ? 1 : 0, (v) => { fillGradient = !!v; shadeRings(rs, fills.find(Boolean)!.color, fillGradient); })));
       // delocalised electrons and charge drawn in the ring
       const m = rs.map(findMark).find(Boolean);
-      const cur: RingMarkKind = !m ? "none" : m.span ? "arc" : m.dashed ? "dashed" : "circle";
-      const opts: [RingMarkKind, string, string][] = [["none", "═", "Alternating double bonds"], ["circle", "◯", "Circle"], ["dashed", "◌", "Dashed circle"]];
+      const hybrid = rs.every((r) => r.every((a, i) => ed.idx.bondBetween(a, r[(i + 1) % r.length])?.order === 1.5));
+      const cur: RingMarkKind = !m ? (hybrid ? "hex" : "none") : m.span ? "arc" : m.dashed ? "dashed" : "circle";
+      const opts: [RingMarkKind, string, string][] = [["none", RING_GLYPHS.none, "Alternating double bonds"], ["hex", RING_GLYPHS.hex, "Resonance: a dashed line inside every bond"], ["circle", RING_GLYPHS.circle, "Circle"], ["dashed", RING_GLYPHS.dashed, "Dashed circle"]];
       if (rs.some((r) => ncnSpan(r))) opts.push(["arc", "NCN", "Dashed arc over N–C–N, as in protonated His"]);
       p.appendChild(row("Electrons", seg<RingMarkKind>(opts, cur, (v) => void markRings(rs, v, m?.sign))));
       if (m) p.appendChild(row("Charge", seg<string>([["", "none"], ["+", "+"], ["−", "−"], ["δ+", "δ+"]], m.sign ?? "", (v) => void markRings(rs, cur, v))));
@@ -2193,7 +2196,14 @@ function ringsInSelection(): number[][] {
   return [...out.values()];
 }
 
-type RingMarkKind = "none" | "circle" | "dashed" | "arc";
+const ringGlyph = (inner: string) => `<svg viewBox="0 0 24 24" class="ring-glyph"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z"/>${inner}</svg>`;
+const RING_GLYPHS = {
+  none: ringGlyph(`<path d="M12 5.6l5.5 3.2M17.500 15.200L12 18.400M6.500 15.200V8.800"/>`),
+  hex: ringGlyph(`<path d="M12 6.300l4.900 2.850v5.700L12 17.700l-4.900-2.850v-5.700z" stroke-dasharray="2.300 1.700"/>`),
+  circle: ringGlyph(`<circle cx="12" cy="12" r="4.900"/>`),
+  dashed: ringGlyph(`<circle cx="12" cy="12" r="4.900" stroke-dasharray="2.100 1.700"/>`),
+};
+type RingMarkKind = "none" | "hex" | "circle" | "dashed" | "arc";
 const findMark = (r: number[]) => (ed.doc.rings ?? []).find((m) => ringKey(m.atoms) === ringKey(r));
 /** The N–C–N stretch of a ring with two nitrogens one atom apart (imidazole, pyrimidine…), in ring order. */
 function ncnSpan(r: number[]): number[] | null {
@@ -2201,38 +2211,49 @@ function ncnSpan(r: number[]): number[] | null {
   for (let i = 0; i < n; i++) if (isN(r[i]) && isN(r[(i + 2) % n]) && !isN(r[(i + 1) % n])) return [r[i], r[(i + 1) % n], r[(i + 2) % n]];
   return null;
 }
-/** Draw delocalisation in the selected rings: circle, dashed circle, or a dashed arc over N–C–N (e.g. HIP). */
+/** Draw delocalisation in the selected rings: a dashed line along every bond, circle, dashed circle, or a dashed arc over N–C–N (e.g. HIP). */
 async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
   if (!rings.length) return toast("Select a whole ring first");
-  const { kekulise } = await chem();
+  const { localiseRings } = await chem();
   ed.change((d) => {
     const idx = new Index(d);
     const keys = new Set(rings.map(ringKey));
+    // an N–H (pyrrole, indole, imidazole) keeps its H when its bonds become hybrid
+    if (kind !== "none") for (const id of new Set(rings.flat())) {
+      const a = idx.atom.get(id)!, h = a.hCount === undefined && !a.label && ["N", "P"].includes(a.el) ? atomInfo(idx, a).h : 0;
+      if (h && !(idx.adj.get(id) ?? []).some((b) => b.order === 1.5)) a.hCount = h;
+    }
     // undo the charge an earlier mark put on a ring atom
     for (const m of d.rings ?? []) if (keys.has(ringKey(m.atoms)) && m.chargeAtom != null) {
       const a = idx.atom.get(m.chargeAtom);
-      if (a) { delete a.hideCharge; if (m.sign === "+" || m.sign === "−") delete a.charge; }
+      if (a) { delete a.hideCharge; if (!m.ownCharge && (m.sign === "+" || m.sign === "−")) delete a.charge; }
     }
     d.rings = (d.rings ?? []).filter((m) => !keys.has(ringKey(m.atoms)));
-    const setOrder = (path: number[], closed: boolean, to: 1 | 1.5) => {
+    const setOrder = (path: number[], closed: boolean) => {
       const pairs = path.map((a, i) => [a, path[(i + 1) % path.length]] as const).slice(0, closed ? path.length : path.length - 1);
       for (const [a, b] of pairs) {
         const bd = idx.bondBetween(a, b);
-        if (bd && bd.style === "plain" && (to === 1.5 ? bd.order === 1 || bd.order === 2 : bd.order === 1.5)) bd.order = to;
+        if (bd && bd.style === "plain" && (bd.order === 1 || bd.order === 2)) bd.order = 1.5;
       }
     };
     for (const r of rings) {
-      if (kind === "none") { setOrder(r, true, 1); continue; }
+      if (kind === "none") continue;
+      if (kind === "hex") {
+        // hybrid bonds without a mark show their own dashed line; it goes inside the ring
+        setOrder(r, true);
+        r.forEach((a, i) => { const bd = idx.bondBetween(a, r[(i + 1) % r.length]); if (bd) delete bd.dbl; });
+        continue;
+      }
       const span = kind === "arc" ? ncnSpan(r) ?? undefined : undefined;
-      if (span) setOrder(span, false, 1.5); else setOrder(r, true, 1.5);
+      if (span) setOrder(span, false); else setOrder(r, true);
       // a + or − in the ring is a real charge on one ring atom, drawn only as the sign in the ring
-      let chargeAtom: number | undefined;
+      let chargeAtom: number | undefined, ownCharge: true | undefined;
       const q = sign === "+" ? 1 : sign === "−" ? -1 : 0;
       if (q) {
         const where = span ?? r;
         const has = where.map((id) => idx.atom.get(id)!).find((a) => a.charge === q);
         const pick = has ?? where.map((id) => idx.atom.get(id)!).find((a) => (q > 0 ? a.el === "N" : a.el === "C")) ?? idx.atom.get(where[0])!;
-        if (!has) pick.charge = q;
+        if (!has) pick.charge = q; else ownCharge = true;
         pick.hideCharge = true;
         chargeAtom = pick.id;
         // protonated imidazole (HIP): both nitrogens carry an H
@@ -2241,13 +2262,10 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
           if (a.el === "N" && (idx.adj.get(id) ?? []).length === 2 && !a.hCount) a.hCount = 1;
         }
       }
-      d.rings.push({ id: newId(d), atoms: r, dashed: kind !== "circle" || undefined, span, sign: sign || undefined, chargeAtom });
+      d.rings.push({ id: newId(d), atoms: r, dashed: kind !== "circle" || undefined, span, sign: sign || undefined, chargeAtom, ownCharge });
     }
-    if (kind === "none") {
-      // give the ring its alternating bonds back
-      const { doubles, unmatched } = kekulise(d, idx);
-      if (!unmatched.length) for (const b of d.bonds) if (b.order === 1 && doubles.has(b.id)) b.order = 2;
-    }
+    // give the rings their alternating bonds back
+    if (kind === "none") localiseRings(d, rings);
   });
 }
 
@@ -2481,7 +2499,7 @@ function structureCard(p: HTMLElement, frag: number[]) {
 
 /** Turn a drawn molecule into a 3D model in place, with a 2D→3D animation. */
 async function to3D(frag: number[], reorient = false) {
-  const keep = frag.filter((id) => { const a = ed.idx.atom.get(id)!; return !a.stub && (a.el !== "*" || ABBREVIATIONS[a.label ?? ""]); });
+  const keep = frag.filter((id) => { const a = ed.idx.atom.get(id)!; return !a.stub && (a.el !== "*" || abbrevOf(a.label ?? "")); });
   if (keep.length < 2) return toast("Nothing to build in 3D here");
   toast("Building the 3D structure…", 1500);
   try {
@@ -3242,7 +3260,9 @@ async function checkStructure() {
     ? `<h3>From one step to the next</h3><ul class="steps">${path.issues.map((x, i) => `<li><b>${esc(x.step)}</b> ${esc(x.message)} <button type="button" class="link" data-step="${i}">Show</button></li>`).join("")}</ul><p style="color:var(--muted);font-size:12px">These steps are marked in violet on their arrows. Click a mark to read it again; it goes when the step adds up.</p>`
     : `<h3>From one step to the next</h3><p>${path.steps === 1 ? "The step adds" : `All ${path.steps} steps add`} up: atoms, charge and curved arrows agree with what comes in and goes out.</p>`;
   const st = await stereoLabels(ed.doc, ids).catch(() => null), open = st ? undefinedCentres(st) : [];
-  const stereo = !open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`;
+  const only = ids && new Set(ids);
+  const notes = [...drawingNotes(ed.idx, only), ...(st ? idleWedges(ed.idx, new Set(st.atoms.map(([id]) => id)), only) : [])];
+  const stereo = (notes.length ? `<h3>Easy to misread</h3><ul class="steps">${notes.map((x, i) => `<li>${esc(x.message)} <button type="button" class="link" data-note="${i}">Show</button></li>`).join("")}</ul>` : "") + (!open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`);
   markSteps(path);
   let showStep = -1;
   await dialog(
@@ -3252,6 +3272,7 @@ async function checkStructure() {
     (d) => {
       if (steps) d.classList.add("wide");
       d.querySelector("[data-open]")?.addEventListener("click", () => { d.close(); ed.selectAtoms(open); });
+      d.querySelectorAll<HTMLButtonElement>("[data-note]").forEach((b) => b.addEventListener("click", () => { d.close(); ed.selectAtoms(notes[Number(b.dataset.note)].atoms); }));
       d.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((b) => b.addEventListener("click", () => { showStep = Number(b.dataset.step); d.close(); }));
     },
   );

@@ -1,6 +1,6 @@
 import type { Doc } from "../model/types";
 import { Index, removeAtoms } from "../model/doc";
-import { ABBREVIATIONS } from "./abbreviations";
+import { abbrevOf } from "./abbreviations";
 import { expandAbbreviation, matchPattern } from "./rdkit";
 
 // An estimate of which groups are charged at a pH, from typical pKa values of each kind of group in
@@ -82,7 +82,7 @@ export async function ionisable(doc: Doc, atomIds?: Set<number>): Promise<Site[]
   const idx = new Index(doc), out: Site[] = [];
   for (const frag of idx.fragments()) {
     const ids = new Set(frag);
-    if (frag.every((id) => { const a = idx.atom.get(id)!; return a.el === "*" && !ABBREVIATIONS[a.label ?? ""]; })) continue;
+    if (frag.every((id) => { const a = idx.atom.get(id)!; return a.el === "*" && !abbrevOf(a.label ?? ""); })) continue;
     const found = new Map<number, Site>();
     for (const r of RULES) {
       let hits;

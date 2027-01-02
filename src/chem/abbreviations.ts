@@ -1,6 +1,8 @@
 // Group abbreviations: drawn as a label, exported as the full structure.
 // `smiles` starts with the attachment point "*"; `rev` is how the label reads when it hangs off the left.
 
+import { condensed } from "./condensed";
+
 export interface Abbrev {
   smiles: string;
   rev?: string;
@@ -69,9 +71,15 @@ export const ABBREVIATIONS: Record<string, Abbrev> = {
   "NH3^+": { smiles: "*[NH3+]", rev: "^+H3N" },
 };
 
+/** The group a label stands for: a listed abbreviation, or a condensed formula such as COOCH3. */
+export function abbrevOf(label: string | undefined): Abbrev | undefined {
+  if (!label) return undefined;
+  return Object.hasOwn(ABBREVIATIONS, label) ? ABBREVIATIONS[label] : (condensed(label) ?? undefined);
+}
+
 /** Reversed form of a label for a group hanging off the left of its bond. */
 export function reversedLabel(label: string): string {
-  const ab = ABBREVIATIONS[label];
+  const ab = abbrevOf(label);
   if (ab?.rev) return ab.rev;
   return label;
 }
