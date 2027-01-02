@@ -111,11 +111,32 @@ export function electronProblem(idx: Index, a: Atom): string | null {
   return null;
 }
 
+/**
+ * A linear atom inside a small ring: two double bonds in a row, or a triple bond. The valence adds up,
+ * but the ring can't close (the smallest stable ones have 9 and 8 atoms). Arynes are drawn on purpose.
+ */
+export function ringStrainProblem(idx: Index, a: Atom): string | null {
+  if (a.label || a.noCheck || (a.el !== "C" && a.el !== "N")) return null;
+  const pi = (idx.adj.get(a.id) ?? []).filter((b) => b.style !== "hbond" && b.order >= 1.5), other = (b: Bond) => (b.a === a.id ? b.b : b.a);
+  const triple = pi.find((b) => b.order === 3);
+  if (triple) {
+    const r = idx.smallestRing(triple, 8);
+    if (!r || r.length > 7) return null;
+    const inRing = new Set(r), ends = [triple.a, triple.b];
+    const aryne = r.length === 6 && ends.every((e) => idx.neighbors(e).some((n) => inRing.has(n.id) && !ends.includes(n.id) && (idx.adj.get(n.id) ?? []).some((b) => b.order === 2 || b.order === 1.5)));
+    return aryne ? null : `${a.el} has a triple bond in a ring of ${r.length}. A triple bond is straight and needs a ring of at least 8.`;
+  }
+  if (pi.length !== 2 || !pi.some((b) => b.order === 2)) return null;
+  const r = idx.smallestRing(pi[0], 9);
+  if (!r || r.length > 8 || !r.includes(other(pi[1]))) return null;
+  return `${a.el} has two double bonds in a row inside a ring of ${r.length}. That makes it straight, so the ring can't close. Make one of them single.`;
+}
+
 /** All valence problems in the document. */
 export function validate(idx: Index): Map<number, string> {
   const out = new Map<number, string>();
   for (const a of idx.doc.atoms) {
-    const p = atomInfo(idx, a).problem ?? electronProblem(idx, a);
+    const p = atomInfo(idx, a).problem ?? electronProblem(idx, a) ?? ringStrainProblem(idx, a);
     if (p) out.set(a.id, p);
   }
   // a curved arrow's tail on an atom moves one of its lone pairs (or its unpaired electron)

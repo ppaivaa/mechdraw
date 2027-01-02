@@ -1439,8 +1439,8 @@ function seg<T extends string | number>(opts: [T, string, string?][], value: T |
   s.className = "seg";
   for (const [v, l, tip] of opts) {
     const b = document.createElement("button");
-    b.textContent = l;
-    if (tip) b.title = tip;
+    if (l.startsWith("<svg")) b.innerHTML = l; else b.textContent = l;
+    if (tip) { b.title = tip; b.setAttribute("aria-label", tip); }
     if (v === value) b.className = "on";
     b.addEventListener("click", () => onPick(v));
     s.appendChild(b);
@@ -1711,8 +1711,9 @@ function selectionPanel(p: HTMLElement, atoms: Atom[], bonds: Bond[]) {
       if (fills.some(Boolean)) p.appendChild(row("", seg<number>([[0, "flat"], [1, "gradient"]], fills.find(Boolean)!.gradient ? 1 : 0, (v) => { fillGradient = !!v; shadeRings(rs, fills.find(Boolean)!.color, fillGradient); })));
       // delocalised electrons and charge drawn in the ring
       const m = rs.map(findMark).find(Boolean);
-      const cur: RingMarkKind = !m ? "none" : m.span ? "arc" : m.dashed ? "dashed" : "circle";
-      const opts: [RingMarkKind, string, string][] = [["none", "═", "Alternating double bonds"], ["circle", "◯", "Circle"], ["dashed", "◌", "Dashed circle"]];
+      const hybrid = rs.every((r) => r.every((a, i) => ed.idx.bondBetween(a, r[(i + 1) % r.length])?.order === 1.5));
+      const cur: RingMarkKind = !m ? (hybrid ? "hex" : "none") : m.span ? "arc" : m.dashed ? "dashed" : "circle";
+      const opts: [RingMarkKind, string, string][] = [["none", RING_GLYPHS.none, "Alternating double bonds"], ["hex", RING_GLYPHS.hex, "Resonance: a dashed line inside every bond"], ["circle", RING_GLYPHS.circle, "Circle"], ["dashed", RING_GLYPHS.dashed, "Dashed circle"]];
       if (rs.some((r) => ncnSpan(r))) opts.push(["arc", "NCN", "Dashed arc over N–C–N, as in protonated His"]);
       p.appendChild(row("Electrons", seg<RingMarkKind>(opts, cur, (v) => void markRings(rs, v, m?.sign))));
       if (m) p.appendChild(row("Charge", seg<string>([["", "none"], ["+", "+"], ["−", "−"], ["δ+", "δ+"]], m.sign ?? "", (v) => void markRings(rs, cur, v))));
@@ -2193,7 +2194,14 @@ function ringsInSelection(): number[][] {
   return [...out.values()];
 }
 
-type RingMarkKind = "none" | "circle" | "dashed" | "arc";
+const ringGlyph = (inner: string) => `<svg viewBox="0 0 24 24" class="ring-glyph"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z"/>${inner}</svg>`;
+const RING_GLYPHS = {
+  none: ringGlyph(`<path d="M12 5.6l5.5 3.2M17.500 15.200L12 18.400M6.500 15.200V8.800"/>`),
+  hex: ringGlyph(`<path d="M12 6.300l4.900 2.850v5.700L12 17.700l-4.900-2.850v-5.700z" stroke-dasharray="2.300 1.700"/>`),
+  circle: ringGlyph(`<circle cx="12" cy="12" r="4.900"/>`),
+  dashed: ringGlyph(`<circle cx="12" cy="12" r="4.900" stroke-dasharray="2.100 1.700"/>`),
+};
+type RingMarkKind = "none" | "hex" | "circle" | "dashed" | "arc";
 const findMark = (r: number[]) => (ed.doc.rings ?? []).find((m) => ringKey(m.atoms) === ringKey(r));
 /** The N–C–N stretch of a ring with two nitrogens one atom apart (imidazole, pyrimidine…), in ring order. */
 function ncnSpan(r: number[]): number[] | null {
@@ -2201,10 +2209,10 @@ function ncnSpan(r: number[]): number[] | null {
   for (let i = 0; i < n; i++) if (isN(r[i]) && isN(r[(i + 2) % n]) && !isN(r[(i + 1) % n])) return [r[i], r[(i + 1) % n], r[(i + 2) % n]];
   return null;
 }
-/** Draw delocalisation in the selected rings: circle, dashed circle, or a dashed arc over N–C–N (e.g. HIP). */
+/** Draw delocalisation in the selected rings: a dashed line along every bond, circle, dashed circle, or a dashed arc over N–C–N (e.g. HIP). */
 async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
   if (!rings.length) return toast("Select a whole ring first");
-  const { kekulise } = await chem();
+  const { localiseRings } = await chem();
   ed.change((d) => {
     const idx = new Index(d);
     const keys = new Set(rings.map(ringKey));
@@ -2214,17 +2222,23 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
       if (a) { delete a.hideCharge; if (m.sign === "+" || m.sign === "−") delete a.charge; }
     }
     d.rings = (d.rings ?? []).filter((m) => !keys.has(ringKey(m.atoms)));
-    const setOrder = (path: number[], closed: boolean, to: 1 | 1.5) => {
+    const setOrder = (path: number[], closed: boolean) => {
       const pairs = path.map((a, i) => [a, path[(i + 1) % path.length]] as const).slice(0, closed ? path.length : path.length - 1);
       for (const [a, b] of pairs) {
         const bd = idx.bondBetween(a, b);
-        if (bd && bd.style === "plain" && (to === 1.5 ? bd.order === 1 || bd.order === 2 : bd.order === 1.5)) bd.order = to;
+        if (bd && bd.style === "plain" && (bd.order === 1 || bd.order === 2)) bd.order = 1.5;
       }
     };
     for (const r of rings) {
-      if (kind === "none") { setOrder(r, true, 1); continue; }
+      if (kind === "none") continue;
+      if (kind === "hex") {
+        // hybrid bonds without a mark show their own dashed line; it goes inside the ring
+        setOrder(r, true);
+        r.forEach((a, i) => { const bd = idx.bondBetween(a, r[(i + 1) % r.length]); if (bd) delete bd.dbl; });
+        continue;
+      }
       const span = kind === "arc" ? ncnSpan(r) ?? undefined : undefined;
-      if (span) setOrder(span, false, 1.5); else setOrder(r, true, 1.5);
+      if (span) setOrder(span, false); else setOrder(r, true);
       // a + or − in the ring is a real charge on one ring atom, drawn only as the sign in the ring
       let chargeAtom: number | undefined;
       const q = sign === "+" ? 1 : sign === "−" ? -1 : 0;
@@ -2243,11 +2257,8 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
       }
       d.rings.push({ id: newId(d), atoms: r, dashed: kind !== "circle" || undefined, span, sign: sign || undefined, chargeAtom });
     }
-    if (kind === "none") {
-      // give the ring its alternating bonds back
-      const { doubles, unmatched } = kekulise(d, idx);
-      if (!unmatched.length) for (const b of d.bonds) if (b.order === 1 && doubles.has(b.id)) b.order = 2;
-    }
+    // give the rings their alternating bonds back
+    if (kind === "none") localiseRings(d, rings);
   });
 }
 

@@ -253,6 +253,15 @@ function friendly(msg: string): string {
   return msg;
 }
 
+/** Draw the hybrid bonds of these rings as alternating single and double bonds; single where that can't be done. */
+export function localiseRings(doc: Doc, rings: number[][]): void {
+  const idx = new Index(doc), own = new Set<number>();
+  for (const r of rings) r.forEach((a, i) => { const b = idx.bondBetween(a, r[(i + 1) % r.length]); if (b?.order === 1.5) own.add(b.id); });
+  // other hybrid rings stay as they are and take no part
+  const { doubles, unmatched } = kekulise({ ...doc, bonds: doc.bonds.map((b) => (b.order === 1.5 && !own.has(b.id) ? { ...b, order: 1 } : b)) });
+  for (const b of doc.bonds) if (own.has(b.id)) b.order = !unmatched.length && doubles.has(b.id) ? 2 : 1;
+}
+
 /**
  * Turn hybrid (1.5) bonds into alternating single and double bonds where possible.
  * Returns the bonds to make double and the atoms that could not get one. Atoms that need a
