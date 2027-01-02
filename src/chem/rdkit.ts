@@ -239,7 +239,7 @@ export async function checkStructure(doc: Doc, atomIds?: Set<number>): Promise<C
       const text = log?.get_buffer() ?? "";
       const msgs = text.split("\n").map((s) => s.replace(/^\[[^\]]*\]\s*/, "").trim()).filter((s) => s && !/^Warning: molecule is tagged as 3D/.test(s));
       if (!mol || !mol.is_valid()) issues.push({ fragment: i + 1, message: friendly(msgs.join(" ")) || "RDKit could not sanitise this molecule." });
-      else msgs.forEach((s) => issues.push({ fragment: i + 1, message: s }));
+      else [...new Set(msgs)].filter((s) => !/ambiguous stereochemistry/.test(s)).forEach((s) => issues.push({ fragment: i + 1, message: s }));
       mol?.delete();
     });
   } finally {

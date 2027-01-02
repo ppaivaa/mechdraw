@@ -1,5 +1,5 @@
 import { atomInfo } from "./model/valence";
-import { wedgeOnFlat } from "./model/sense";
+import { drawingNotes, idleWedges } from "./model/notes";
 import { SHAPES, SHAPE, shapeIcon, type ShapeGroup } from "./render/shapes";
 import { createRichEditor, type RichEditor, type RichCommand } from "./editor/richtext";
 import "./style.css";
@@ -3260,8 +3260,9 @@ async function checkStructure() {
     ? `<h3>From one step to the next</h3><ul class="steps">${path.issues.map((x, i) => `<li><b>${esc(x.step)}</b> ${esc(x.message)} <button type="button" class="link" data-step="${i}">Show</button></li>`).join("")}</ul><p style="color:var(--muted);font-size:12px">These steps are marked in violet on their arrows. Click a mark to read it again; it goes when the step adds up.</p>`
     : `<h3>From one step to the next</h3><p>${path.steps === 1 ? "The step adds" : `All ${path.steps} steps add`} up: atoms, charge and curved arrows agree with what comes in and goes out.</p>`;
   const st = await stereoLabels(ed.doc, ids).catch(() => null), open = st ? undefinedCentres(st) : [];
-  const only = ids && new Set(ids), flat = [...new Set(ed.doc.atoms.filter((a) => !only || only.has(a.id)).map((a) => wedgeOnFlat(ed.idx, a)).filter((x): x is string => !!x))];
-  const stereo = (flat.length ? `<h3>Stereo bonds</h3><ul>${flat.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "") + (!open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`);
+  const only = ids && new Set(ids);
+  const notes = [...drawingNotes(ed.idx, only), ...(st ? idleWedges(ed.idx, new Set(st.atoms.map(([id]) => id)), only) : [])];
+  const stereo = (notes.length ? `<h3>Easy to misread</h3><ul class="steps">${notes.map((x, i) => `<li>${esc(x.message)} <button type="button" class="link" data-note="${i}">Show</button></li>`).join("")}</ul>` : "") + (!open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`);
   markSteps(path);
   let showStep = -1;
   await dialog(
@@ -3271,6 +3272,7 @@ async function checkStructure() {
     (d) => {
       if (steps) d.classList.add("wide");
       d.querySelector("[data-open]")?.addEventListener("click", () => { d.close(); ed.selectAtoms(open); });
+      d.querySelectorAll<HTMLButtonElement>("[data-note]").forEach((b) => b.addEventListener("click", () => { d.close(); ed.selectAtoms(notes[Number(b.dataset.note)].atoms); }));
       d.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((b) => b.addEventListener("click", () => { showStep = Number(b.dataset.step); d.close(); }));
     },
   );

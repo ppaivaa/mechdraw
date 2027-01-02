@@ -29,6 +29,17 @@ function chargeProblem(idx: Index, a: Atom): string | null {
   return null;
 }
 
+/** Lightest and heaviest isotopes known, with a little margin. */
+const MASSES: Record<string, [number, number]> = { H: [1, 7], B: [6, 21], C: [8, 23], N: [9, 25], O: [11, 28], F: [13, 31], Na: [17, 39], Mg: [18, 41], Si: [22, 45], P: [24, 47], S: [26, 49], Cl: [28, 52] };
+
+/** An isotope no one has made, usually a typing slip. */
+function isotopeProblem(a: Atom): string | null {
+  const m = a.isotope, z = atomicNumber(a.el);
+  if (!m || !z) return null;
+  const [lo, hi] = MASSES[a.el] ?? (z > 20 ? [1.7 * z, 3.1 * z] : [z, 4 * z]);
+  return m < lo || m > hi ? `${m}${a.el} isn't a known isotope. Check the mass number.` : null;
+}
+
 /** Sulfur, phosphorus and iodine bonded an in-between number of times: a cation drawn without its charge. */
 function betweenValences(a: Atom, used: number, allowed: number[] | null): string | null {
   if (!allowed || a.hCount !== undefined || used % 1 || !["P", "As", "S", "Se", "Te", "Cl", "Br", "I"].includes(a.el)) return null;
@@ -158,6 +169,6 @@ export function wedgeOnFlat(idx: Index, a: Atom): string | null {
 /** Every rule for one atom; `used` counts its bonds and unpaired electrons, `allowed` its valences. */
 export function senseProblem(idx: Index, a: Atom, used: number, allowed: number[] | null): string | null {
   if (skip(a)) return null;
-  return chargeProblem(idx, a) ?? doubledBond(idx, a) ?? betweenValences(a, used, allowed) ?? chargeNextDoor(idx, a)
+  return chargeProblem(idx, a) ?? isotopeProblem(a) ?? doubledBond(idx, a) ?? betweenValences(a, used, allowed) ?? chargeNextDoor(idx, a)
     ?? linearInRing(idx, a) ?? transInRing(idx, a) ?? bridgehead(idx, a) ?? noAcceptor(idx, a);
 }
