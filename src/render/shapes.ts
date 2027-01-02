@@ -14,6 +14,8 @@ export interface ShapeDef {
   size: [number, number];
   /** Keep width = height while drawing it. */
   square?: boolean;
+  /** Stands on its own: not moved beside the atom it is clicked on. */
+  free?: boolean;
 }
 
 const R = (id: string, name: string, square = false): ShapeDef => ({ id, name, group: "rect", size: square ? [2, 2] : [3, 2], square });
@@ -36,6 +38,8 @@ export const SHAPES: ShapeDef[] = [
   S("sym-diamond", "Attachment diamond", 0.4, 0.6), S("sym-star", "Attachment star"), S("sym-wavy", "Wavy attachment", 0.8, 0.25),
   S("sym-bead", "Polymer bead"), S("sym-dagger", "Dagger", 0.3, 0.6), S("sym-ddagger", "Double dagger", 0.3, 0.6),
   S("sym-dplus", "Partial positive δ+", 0.7, 0.5), S("sym-dminus", "Partial negative δ−", 0.7, 0.5),
+  { ...S("sym-e", "Electron e⁻", 0.8, 0.8), free: true }, { ...S("sym-bolt", "Electricity", 0.7, 1.1), free: true }, { ...S("sym-hv", "Light hν", 1.9, 0.9), free: true },
+  { ...S("sym-chelate", "Chelating ligand", 2.4, 1.2), free: true }, { ...S("sym-sphere", "Sphere (particle, support)", 1.6, 1.6), free: true },
   O("orb-s", "s orbital", 0.9, 0.9), O("orb-sigma", "σ orbital", 1.3, 0.7), O("orb-lobe", "Single lobe", 0.8, 0.8), O("orb-p", "p orbital", 1.6, 0.8),
   O("orb-sp3", "sp³ hybrid", 1.6, 0.8), O("orb-dxy", "dxy orbital", 1.2, 1.2), O("orb-dz2", "dz² orbital", 1.2, 1.2),
 ];
@@ -138,6 +142,23 @@ export function shapeSVG(id: string, x0: number, y0: number, x1: number, y1: num
     case "sym-dagger": return `<path d="M${f(cx)} ${f(T)} V${f(T + H)} M${f(L)} ${f(T + H * 0.3)} H${f(R0)}" ${st}/>`;
     case "sym-ddagger": return `<path d="M${f(cx)} ${f(T)} V${f(T + H)} M${f(L)} ${f(T + H * 0.3)} H${f(R0)} M${f(L)} ${f(T + H * 0.6)} H${f(R0)}" ${st}/>`;
     case "sym-dplus": return text("δ+", cx, T + H * 0.85, H * 1.05);
+    case "sym-e": {
+      const s = H * 0.62;
+      return `<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(r - w / 2)}" ${st}/>` + text("e", cx - s * 0.17, cy + s * 0.27, s) + minus(cx + s * 0.33, cy - s * 0.28, s * 0.17);
+    }
+    case "sym-bolt": {
+      const p = BOLT.map(([x, y]) => `${f(L + x * W)} ${f(T + y * H)}`);
+      return `<path d="M${p.join(" L")} Z" ${solid}/>`;
+    }
+    case "sym-hv": {
+      const d = hvWave(L, T, W, H).map((q, i) => (i ? `C${q.map((p) => `${f(p[0])} ${f(p[1])}`).join(" ")}` : `M${f(q[0][0])} ${f(q[0][1])}`)).join(" "), y = T + H * 0.74, h = Math.min(H * 0.34, W * 0.18);
+      return `<path d="${d}" ${st}/><path d="M${f(R0)} ${f(y)} L${f(R0 - h)} ${f(y - h * 0.45)} L${f(R0 - h)} ${f(y + h * 0.45)} Z" ${solid}/>` + text("hν", cx, T + H * 0.38, H * 0.5);
+    }
+    case "sym-chelate": {
+      const { size, ends, arc } = chelate(L, T, W, H, label);
+      return `<path d="M${f(arc[0][0])} ${f(arc[0][1])} C${arc.slice(1).map((p) => `${f(p[0])} ${f(p[1])}`).join(" ")}" ${st}/>` + ends.map((e) => text(e.text.replace(/&/g, "&amp;").replace(/</g, "&lt;"), e.x, e.y + size * 0.36, size)).join("");
+    }
+    case "sym-sphere": return sphereSteps(col).map(({ c, k }) => `<circle cx="${f(cx - r * 0.3 * (1 - k))}" cy="${f(cy - r * 0.34 * (1 - k))}" r="${f(r * k)}" fill="${c}"/>`).join("");
     case "sym-dminus": return text("δ−", cx, T + H * 0.85, H * 1.05);
   }
   // orbitals: filled phase in the colour, the other phase white with an outline
@@ -161,6 +182,34 @@ export function shapeSVG(id: string, x0: number, y0: number, x1: number, y1: num
     }
   }
   return `<rect x="${f(L)}" y="${f(T)}" width="${f(W)}" height="${f(H)}" ${st}${dash}/>`;
+}
+
+const BOLT: [number, number][] = [[0.62, 0], [0.08, 0.56], [0.44, 0.56], [0.3, 1], [0.92, 0.38], [0.54, 0.38]];
+export const boltPoints = (L: number, T: number, W: number, H: number) => BOLT.map(([x, y]) => ({ x: L + x * W, y: T + y * H }));
+
+/** The wave of hν: a start point, then Bézier segments. */
+export function hvWave(L: number, T: number, W: number, H: number): [number, number][][] {
+  const n = 3, y = T + H * 0.74, seg = (W * 0.84) / n / 2, out: [number, number][][] = [[[L, y]]];
+  for (let i = 0; i < n * 2; i++) { const x = L + i * seg, h = (i % 2 ? 1 : -1) * H * 0.3; out.push([[x + seg * 0.36, y + h], [x + seg * 0.64, y + h], [x + seg, y]]); }
+  return out;
+}
+
+/** A chelating ligand: two donor atoms joined by an arch. `label` holds the donors, e.g. "N,O". */
+export function chelate(L: number, T: number, W: number, H: number, label?: string) {
+  const [a, b] = (label ?? "N,N").split(/[,;/ ]+/).filter(Boolean), size = Math.min(H * 0.5, W * 0.3), y = T + H - size / 2;
+  return {
+    size, ends: [{ text: a ?? "N", x: L + size * 0.4, y }, { text: b ?? a ?? "N", x: L + W - size * 0.4, y }],
+    arc: [[L + size * 0.5, y - size * 0.6], [L + W * 0.2, T - H * 0.08], [L + W * 0.8, T - H * 0.08], [L + W - size * 0.5, y - size * 0.6]] as [number, number][],
+  };
+}
+
+/** Discs from dark to light that shade a sphere without gradients, which some formats lose. */
+export function sphereSteps(col: string): { c: string; k: number }[] {
+  const base = /^#(000000|000)$/.test(col) || !/^#[0-9a-f]{6}$/i.test(col) ? "#8296AD" : col, v = [1, 3, 5].map((i) => parseInt(base.slice(i, i + 2), 16));
+  return Array.from({ length: 12 }, (_, i) => {
+    const t = (i / 11) * 0.8, c = "#" + v.map((x) => Math.round(x * (0.82 + 0.18 * Math.min(1, i / 4)) + (255 - x) * t * t).toString(16)).map((x) => x.slice(-2).padStart(2, "0")).join("");
+    return { c, k: 1 - (i / 11) * 0.88 };
+  });
 }
 
 /** A 24×24 tool icon for a shape. */

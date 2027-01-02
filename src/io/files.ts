@@ -7,6 +7,8 @@ export interface OpenedFile {
   name: string;
   path?: string;
   text: string;
+  /** A PNG or JPEG picture with no drawing inside, as a data URI. */
+  picture?: string;
 }
 
 export interface Filter {
@@ -15,20 +17,34 @@ export interface Filter {
 }
 
 export const OPEN_FILTERS: Filter[] = [
-  { name: "All supported", extensions: ["mechdraw", "cdx", "cdxml", "mol", "sdf", "smi", "mech", "txt"] },
+  { name: "All supported", extensions: ["mechdraw", "cdx", "cdxml", "mol", "sdf", "smi", "mech", "txt", "png", "svg", "pdf", "jpg", "jpeg"] },
   { name: "mechdraw document", extensions: ["mechdraw"] },
   { name: "ChemDraw (.cdx, .cdxml)", extensions: ["cdx", "cdxml"] },
   { name: "Molfile / SDF", extensions: ["mol", "sdf"] },
   { name: "SMILES", extensions: ["smi", "txt"] },
+  { name: "Exported figure (.png, .svg, .pdf)", extensions: ["png", "svg", "pdf"] },
   { name: "Mechanism script", extensions: ["mech", "txt"] },
 ];
 
-/** Binary ChemDraw files (.cdx) are turned into CDXML text as they are read. */
-const isBinaryCDX = (name: string) => /\.cdx$/i.test(name);
+export const PICTURE_FILTERS: Filter[] = [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }];
 
-async function cdxText(bytes: Uint8Array): Promise<string> {
-  const { cdxToCdxml } = await import("./cdx");
-  return cdxToCdxml(bytes);
+/** What a file holds: binary ChemDraw files become CDXML, exported figures give back the drawing inside them. */
+async function readBytes(name: string, bytes: Uint8Array, path?: string): Promise<OpenedFile> {
+  const text = () => new TextDecoder().decode(bytes);
+  const ext = name.split(".").pop()!.toLowerCase();
+  if (ext === "cdx") {
+    const { cdxToCdxml } = await import("./cdx");
+    return { name, path, text: cdxToCdxml(bytes) };
+  }
+  if (["png", "svg", "pdf", "jpg", "jpeg"].includes(ext)) {
+    const { drawingIn } = await import("./embed");
+    const drawing = drawingIn(bytes);
+    if (drawing) return { name, path, text: drawing };
+    if (ext === "svg" || ext === "pdf") throw new Error("there is no mechdraw drawing inside it. Figures exported by mechdraw 0.6 or later can be opened again");
+    const { bytesToPicture } = await import("./picture");
+    return { name, path, text: "", picture: await bytesToPicture(bytes) };
+  }
+  return { name, path, text: text() };
 }
 
 export async function openFile(filters = OPEN_FILTERS): Promise<OpenedFile | null> {
@@ -38,14 +54,14 @@ export async function openFile(filters = OPEN_FILTERS): Promise<OpenedFile | nul
     if (!path || Array.isArray(path)) return null;
     return readPath(path);
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = filters.flatMap((f) => f.extensions.map((e) => "." + e)).join(",");
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return resolve(null);
-      resolve({ name: f.name, text: isBinaryCDX(f.name) ? await cdxText(new Uint8Array(await f.arrayBuffer())) : await f.text() });
+      readDropped(f).then(resolve, reject);
     };
     input.click();
   });
@@ -99,8 +115,11 @@ export function setWindowTitle(title: string): Promise<void> {
 export async function readPath(path: string): Promise<OpenedFile> {
   const fs = await import("@tauri-apps/plugin-fs");
   const name = path.split(/[\\/]/).pop() ?? path;
-  return { name, path, text: isBinaryCDX(name) ? await cdxText(await fs.readFile(path)) : await fs.readTextFile(path) };
+  return readBytes(name, await fs.readFile(path), path);
 }
+
+/** A file dropped on the window or picked in a browser. */
+export const readDropped = async (f: File): Promise<OpenedFile> => readBytes(f.name, new Uint8Array(await f.arrayBuffer()));
 
 const RECENT_KEY = "mechdraw.recent";
 

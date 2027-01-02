@@ -2,8 +2,9 @@
 // joins, whether atoms and charge add up with what comes in and goes out, and whether the curved
 // arrows on a species really lead to the one drawn after it.
 
+import { detachConditions } from "../render/conditions";
 import type { Arc, Arrow, Doc } from "../model/types";
-import { Index } from "../model/doc";
+import { Index, clone } from "../model/doc";
 import type { Pt } from "../model/geometry";
 import { segDist } from "../model/geometry";
 import { isElement } from "../model/elements";
@@ -11,8 +12,9 @@ import { atomInfo } from "../model/valence";
 import { expandForExport, toMolblocks } from "../chem/rdkit";
 import { fromMolblock } from "../chem/molfile";
 import { lookupName } from "../names/dictionary";
+import { detachArcText } from "../render/arctext";
 import { arcPoint, norm } from "../render/curves";
-import { arcBranches, arrowBranches, type Branch } from "../render/branches";
+import { arcBranches, arrowBranches, forkPaths, type Branch } from "../render/branches";
 import { textBoxBounds } from "../render/svg";
 import { linkedFragments, nextStep } from "./next";
 
@@ -160,6 +162,8 @@ function stepsIn(doc: Doc): { steps: Step[]; sides: Arrow[] } {
     if (touches(p) || touches(q)) { sides.push(a); continue; }
     steps.push(a.heads === "start" ? { tail: q, head: p, path: [q, p], arrow: a } : { tail: p, head: q, path: [p, q], arrow: a });
   }
+  // a forked arrow is two steps from the same species
+  for (const a of doc.arrows) if (a.kind === "fork") for (const k of [0, 1]) { const g = forkPaths(a)[k]; steps.push({ tail: g.p0, head: g.p3, path: [g.p0, g.split, g.p3], arrow: a }); }
   return { steps, sides };
 }
 
@@ -218,7 +222,7 @@ function pieces(doc: Doc, ids: Set<number>): { key: string; comp: Composition }[
 function readSteps(src: Doc, steps: Step[], sides: Arrow[]) {
   const idx = new Index(src);
   const clusters = clusterSpecies(src, steps).filter((c) => c.some((id) => { const a = idx.atom.get(id)!; return a.el !== "*" || a.stub || !!a.label; }));
-  const linked = new Set(src.curves.flatMap((k) => [k.from, k.to]).flatMap((e) => (e.kind === "atom" ? [e.id] : e.kind === "bond" ? [idx.bond.get(e.id)?.a ?? -1] : [])));
+  const linked = new Set(src.curves.flatMap((k) => [k.from, k.to]).flatMap((e) => (e.kind === "atom" ? [e.id] : e.kind === "gap" ? [e.a, e.b] : e.kind === "bond" ? [idx.bond.get(e.id)?.a ?? -1] : [])));
   const L = src.style.bondLength;
   const texts = src.texts.map((t) => { const b = textBoxBounds(src, t); return { t, x0: b.x0 / L, y0: b.y0 / L, x1: b.x1 / L, y1: b.y1 / L }; });
   const toBox = (b: { x0: number; y0: number; x1: number; y1: number }, p: Pt) => Math.hypot(Math.max(b.x0 - p.x, p.x - b.x1, 0), Math.max(b.y0 - p.y, p.y - b.y1, 0));
@@ -273,11 +277,13 @@ function readSteps(src: Doc, steps: Step[], sides: Arrow[]) {
 export function arrowPairs(doc: Doc): { arrow: Arrow; from: number; to: number }[] {
   const { steps, sides } = stepsIn(doc);
   if (!steps.length || !doc.atoms.length) return [];
-  return readSteps(doc, steps, sides).joined.flatMap(({ s, pair }) => (s.arrow ? [{ arrow: s.arrow, from: pair!.a[0], to: pair!.b[0] }] : []));
+  return readSteps(doc, steps, sides).joined.flatMap(({ s, pair }) => (s.arrow && s.arrow.kind !== "fork" ? [{ arrow: s.arrow, from: pair!.a[0], to: pair!.b[0] }] : []));
 }
 
 /** Compare every species in the drawing with the one its arrow leads to. */
 export async function checkSteps(src: Doc): Promise<StepCheck> {
+  // conditions written on an arrow are read like captions beside it
+  if (src.arrows.some((a) => a.above || a.below) || src.arcs.some((a) => a.text)) { src = clone(src); detachConditions(src); detachArcText(src); }
   const { steps, sides } = stepsIn(src);
   const issues: StepIssue[] = [];
   if (!steps.length || !src.atoms.length) return { steps: 0, issues };

@@ -1,4 +1,5 @@
 import type { Doc } from "../model/types";
+import { packPictures, unpackPictures } from "../model/pictures";
 
 // Drawings the user keeps to insert again: a catalytic triad, a substrate, a formatted cycle.
 
@@ -14,13 +15,13 @@ export interface Template {
 export function templates(): Template[] {
   try {
     const list = JSON.parse(localStorage.getItem(KEY) || "[]") as Template[];
-    return Array.isArray(list) ? list.filter((t) => t && t.id && t.name && t.doc && Array.isArray(t.doc.atoms)) : [];
+    return Array.isArray(list) ? list.filter((t) => t && t.id && t.name && t.doc && Array.isArray(t.doc.atoms)).map((t) => ({ ...t, doc: unpackPictures(t.doc) })) : [];
   } catch {
     return [];
   }
 }
 
-const store = (list: Template[]) => localStorage.setItem(KEY, JSON.stringify(list));
+const store = (list: Template[]) => localStorage.setItem(KEY, JSON.stringify(list.map((t) => ({ ...t, doc: packPictures(t.doc) }))));
 
 /** Keep a drawing under a name, first in the list; one with the same name is replaced. Throws when storage is full. */
 export function saveTemplate(name: string, doc: Doc): void {

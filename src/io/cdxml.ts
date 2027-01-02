@@ -1,5 +1,6 @@
 import { labelBoxes } from "../render/svg";
 import type { Arrow, Atom, Bond, Doc } from "../model/types";
+import { gapNear } from "../render/curves";
 import { Index } from "../model/doc";
 import { addAtom, addBond, emptyDoc, newId } from "../model/doc";
 import { symbolOf } from "../model/elements";
@@ -304,10 +305,11 @@ function attachCurves(doc: Doc): void {
     };
     c.from = snap(P0);
     c.to = snap(Q0);
+    if (c.to.kind === "point") c.to = gapNear(idx, c.from, Q0, 0.3) ?? c.to;
     const at = (a: Doc["curves"][number]["from"], fallback: P): P => {
       if (a.kind === "point") return a;
       if (a.kind === "atom") { const t = idx.atom.get(a.id)!; return { x: t.x, y: t.y }; }
-      const b = idx.bond.get(a.id)!, A = idx.atom.get(b.a)!, B = idx.atom.get(b.b)!;
+      const b = a.kind === "gap" ? a : idx.bond.get(a.id)!, A = idx.atom.get(b.a)!, B = idx.atom.get(b.b)!;
       return A && B ? { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 } : fallback;
     };
     const P = at(c.from, P0), Q = at(c.to, Q0);

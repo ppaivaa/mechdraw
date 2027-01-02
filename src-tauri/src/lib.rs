@@ -69,6 +69,27 @@ fn clipboard_text() -> String {
     String::new()
 }
 
+/// The picture on the clipboard (PNG, or TIFF as many Mac apps copy), or nothing. Read here for the
+/// same reason as the text.
+#[tauri::command]
+fn clipboard_picture() -> tauri::ipc::Response {
+    tauri::ipc::Response::new(read_picture())
+}
+
+#[cfg(target_os = "macos")]
+fn read_picture() -> Vec<u8> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+    let board = NSPasteboard::generalPasteboard();
+    // SAFETY: both are constant strings that AppKit exports
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    board.dataForType(png).or_else(|| board.dataForType(tiff)).map(|d| d.to_vec()).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_picture() -> Vec<u8> {
+    Vec::new()
+}
+
 /// Files named on the command line. Windows and Linux start the app this way when a file is
 /// double-clicked; macOS sends an `Opened` event instead (see `run`).
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -123,7 +144,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![take_pending_files, quit_now, copy_figure, clipboard_text])
+        .invoke_handler(tauri::generate_handler![take_pending_files, quit_now, copy_figure, clipboard_text, clipboard_picture])
         .build(tauri::generate_context!())
         .expect("error while building mechdraw")
         .run(|_app, _event| {
@@ -191,6 +212,7 @@ mod mac_tests {
         assert_eq!(read(unsafe { NSPasteboardTypePNG }).unwrap(), b"png test");
         // a figure holds no text; text from another app comes back as it is
         assert_eq!(super::clipboard_text(), "");
+        assert_eq!(super::read_picture(), b"png test");
         board.clearContents();
         board.setString_forType(&objc2_foundation::NSString::from_str("CC(=O)O é"), unsafe { NSPasteboardTypeString });
         assert_eq!(super::clipboard_text(), "CC(=O)O é");

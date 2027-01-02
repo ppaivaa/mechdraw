@@ -71,6 +71,18 @@ export interface TextBox {
   /** Background shape behind the text (e.g. a grey pill for "TURN-OVER"). */
   box?: "pill" | "rect";
   fill?: string;
+  /** A compound number: its text is worked out from the order of the numbers on the page. */
+  cpd?: CompoundRef;
+}
+
+/** Which compound a number stands for. Numbers with the same `n` share a number; `v` tells 2a from 2b. */
+export interface CompoundRef {
+  n: number;
+  v?: number;
+  /** An atom of the numbered molecule: the number moves and goes with it. */
+  atom?: number;
+  /** What is written around the number, with "#" where it goes, e.g. "**#** (92%)". */
+  fmt: string;
 }
 
 export interface Arrow {
@@ -79,7 +91,7 @@ export interface Arrow {
   y1: number;
   x2: number;
   y2: number;
-  kind: "reaction" | "equilibrium" | "resonance" | "retro" | "line" | "noreaction" | "unequal" | "dipole" | "half" | "bent" | "shape";
+  kind: "reaction" | "equilibrium" | "resonance" | "retro" | "line" | "noreaction" | "unequal" | "dipole" | "half" | "bent" | "fork" | "shape";
   color?: string;
   /** Overall size (line width and head) as a multiple of the style's arrow. */
   s?: number;
@@ -90,16 +102,39 @@ export interface Arrow {
   heads?: "end" | "start" | "both" | "none";
   /** Head look: filled (default), open (two lines) or half (one barb). */
   hs?: "full" | "open" | "half";
-  /** Bent arrows: how far the corner sits from the straight line, as a fraction of its length. */
+  /** Bent arrows: how far the corner sits from the straight line, as a fraction of its length. Forked arrows: how far each head does. */
   bend?: number;
   /** kind "shape": a drawing in the box (x1,y1)-(x2,y2), e.g. "rect", "br-both", "sym-plus", "orb-p". */
   shape?: string;
   /** Text on a shape: the repeat count of polymer brackets ("n", "3"). */
   text?: string;
+  /** Reaction conditions beside the arrow, in TextBox markup: reagents above, solvent and temperature below. */
+  above?: string;
+  below?: string;
+  /** shape "pocket": its outline as points in the unit square of the box, and its fill. */
+  pts?: [number, number][];
+  fill?: string;
+  /** shape "profile": the energy diagram drawn in the box. */
+  profile?: Profile;
+  /** Font size of the conditions in points (default: the style's caption size). */
+  ts?: number;
+  /** shape "image": which picture (see model/pictures), how opaque, and whether clicks go through it. */
+  pic?: string;
+  opacity?: number;
+  lock?: boolean;
   /** A side branch for a molecule that joins (in) or leaves (out) the step, e.g. H₂O in, EtOH out. */
   side?: SideBranch;
   /** Put the branches on the other side of the arrow. */
   sideFlip?: boolean;
+}
+
+/** An energy diagram: one or more paths through states at relative energies. null leaves a place empty. */
+export interface Profile {
+  paths: { name?: string; color?: string; states: ({ name: string; g: number; value?: string } | null)[] }[];
+  /** Label of the energy axis; no axis without it. */
+  axis?: string;
+  /** One smooth line instead of bars with dashed connectors. */
+  smooth?: boolean;
 }
 
 export type SideBranch = "in" | "out" | "both";
@@ -109,6 +144,8 @@ export type Anchor =
   /** `h`: on the H of the atom's label (the O–H electrons of "OH") or not (its lone pair); absent = worked out. */
   | { kind: "atom"; id: number; h?: boolean }
   | { kind: "bond"; id: number }
+  /** Halfway between two atoms that are not bonded: the bond about to form. */
+  | { kind: "gap"; a: number; b: number }
   | { kind: "point"; x: number; y: number };
 
 /** Electron-pushing arrow: a curve from an electron source to where the electrons go. */
@@ -139,6 +176,14 @@ export interface Arc {
   head?: boolean;
   /** The arrow points the other way, from a1 back to a0. */
   rev?: boolean;
+  /** A reversible step: two opposite half-headed lines, the reverse one shorter when "unequal". */
+  eq?: "even" | "unequal";
+  /** The step's name, in TextBox markup: outside the circle, inside it, or as a tag on the line (SET, HAT). */
+  text?: string;
+  textAt?: "in" | "on";
+  textFill?: string;
+  /** Font size of the text in points (default: the style's caption size). */
+  ts?: number;
   /** A molecule joining (in) or leaving (out) the cycle at this step, drawn as a branch; with both, on opposite faces of the arc. */
   side?: SideBranch;
   /** Swap the faces: in from inside the circle. */
@@ -227,6 +272,11 @@ export interface Model3D {
   fade?: number;
 }
 
+export interface StereoLabels {
+  atoms: [number, string][];
+  bonds: [number, string][];
+}
+
 export interface Doc {
   version: 1;
   atoms: Atom[];
@@ -239,6 +289,12 @@ export interface Doc {
   rings?: RingMark[];
   highlights?: Highlight[];
   models?: Model3D[];
+  /** Stereo labels to draw, by atom and bond id: "R", "S", "E", "Z", or "?" when undefined. Absent = not shown. */
+  stereo?: StereoLabels;
+  /** The number the first numbered compound gets (default 1). */
+  firstCpd?: number;
+  /** Pictures as data URIs, by key. Only in saved files; in memory they live in model/pictures. */
+  pictures?: Record<string, string>;
   style: StyleSpec;
   /** Column width preview in points (0 = none). */
   column: number;

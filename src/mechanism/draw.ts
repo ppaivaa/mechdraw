@@ -562,8 +562,7 @@ export async function drawMechanism(doc: Doc, text: string): Promise<DrawResult>
         problems.push({ level: "error", line, message: `There is no bond ${atoms[0]}–${atoms[1]} to take electrons from` });
         return null;
       }
-      const p = oidx.atom.get(ids[0]!)!, q = oidx.atom.get(ids[1]!)!;
-      return { kind: "point", x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+      return { kind: "gap", a: ids[0]!, b: ids[1]! };
     };
     for (const ar of sp.arrows) {
       const from = anchor(ar.from.atoms, false, ar.line);
@@ -579,7 +578,7 @@ export async function drawMechanism(doc: Doc, text: string): Promise<DrawResult>
       const pt = (a: Anchor): Pt => {
         if (a.kind === "point") return a;
         if (a.kind === "atom") return oidx.atom.get(a.id)!;
-        const bd = oidx.bond.get(a.id)!, p = oidx.atom.get(bd.a)!, q = oidx.atom.get(bd.b)!;
+        const bd = a.kind === "gap" ? a : oidx.bond.get(a.id)!, p = oidx.atom.get(bd.a)!, q = oidx.atom.get(bd.b)!;
         return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
       };
       const P = pt(from), Q = pt(to);
@@ -680,7 +679,7 @@ function merge(dst: Doc, src: Doc): number[] {
   for (const t of src.texts) dst.texts.push({ ...(t as TextBox), id: newId(dst), x: t.x + dx, y: t.y + dy });
   for (const a of src.arrows) dst.arrows.push({ ...a, id: newId(dst), x1: a.x1 + dx, y1: a.y1 + dy, x2: a.x2 + dx, y2: a.y2 + dy });
   for (const a of src.arcs) dst.arcs.push({ ...a, id: newId(dst), x: a.x + dx, y: a.y + dy });
-  const anchor = (a: Anchor): Anchor => (a.kind === "point" ? { kind: "point", x: a.x + dx, y: a.y + dy } : { kind: a.kind, id: id.get(a.id)! });
+  const anchor = (a: Anchor): Anchor => (a.kind === "point" ? { kind: "point", x: a.x + dx, y: a.y + dy } : a.kind === "gap" ? { kind: "gap", a: id.get(a.a)!, b: id.get(a.b)! } : { kind: a.kind, id: id.get(a.id)! });
   for (const c of src.curves) dst.curves.push({ ...c, id: newId(dst), from: anchor(c.from), to: anchor(c.to) });
   dst.highlights ??= [];
   for (const h of src.highlights ?? []) dst.highlights.push({ ...h, id: newId(dst), atoms: h.atoms.map((x) => id.get(x)!), bonds: h.bonds.map((x) => id.get(x)!) });

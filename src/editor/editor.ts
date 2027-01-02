@@ -1,8 +1,13 @@
+import { renumber } from "../model/compounds";
+import { conditionBoxes } from "../render/conditions";
+import { arcCaption } from "../render/arctext";
+import { forkPaths } from "../render/branches";
+import { outlineDistance, outlineOf, setOutline } from "../render/pocket";
 import { SHAPE, shapeSVG } from "../render/shapes";
 import { fontFamily } from "../render/text";
 import { mul, project, rotX, rotY } from "../render/model3d";
 import type { Anchor, Arc, Arrow, Atom, Bond, BondOrder, BondStyle, CurvedArrow, Doc, Model3D, TextBox } from "../model/types";
-import { anchorPoint, arcDistance, arcPoint, curveDistance, curveGeom, curveMid, defaultBend, endsOnH, inBonds, repairArc, type LabelBox } from "../render/curves";
+import { anchorPoint, arcDistance, arcPoint, curveDistance, curveGeom, curveMid, defaultBend, endsOnH, gapNear, inBonds, repairArc, type LabelBox } from "../render/curves";
 import { insertResidue, type Residue } from "../chem/residues";
 import { mergeInto } from "../model/merge";
 import { contentsOf, isEmpty, slotBoxes, type SlotBox } from "../mechanism/slots";
@@ -119,6 +124,9 @@ export class Editor {
   onContextMenu: (hit: Hit, e: MouseEvent) => void = () => {};
   onEditLabel: (atom: Atom) => void = () => {};
   onEditText: (t: TextBox, isNew: boolean) => void = () => {};
+  /** An arrow was double-clicked: type its conditions. */
+  onEditArrow: (id: number) => void = () => {};
+  onEditArc: (id: number) => void = () => {};
   /** A space of a catalytic cycle was clicked, to draw in it. */
   onSlot: (arcId: number) => void = () => {};
   /** Steps that don't add up, marked on their arrows; `n` is the number shown. */
@@ -154,9 +162,25 @@ export class Editor {
 
   /** Run a mutation as one undo step. */
   change(fn: (doc: Doc) => void): void {
+    this.before = this.idx;
     this.history.push(this.doc);
     fn(this.doc);
     this.afterDocChange();
+  }
+
+  /** The drawing before the change in progress, to tell which molecule a deleted atom belonged to. */
+  private before: Index | null = null;
+
+  /** A number whose atom was deleted holds on to what is left of its molecule. */
+  private reattachNumbers(): void {
+    const old = this.before;
+    this.before = null;
+    if (!old) return;
+    const now = new Set(this.doc.atoms.map((a) => a.id));
+    for (const { cpd } of this.doc.texts) {
+      if (cpd?.atom === undefined || now.has(cpd.atom) || !old.atom.has(cpd.atom)) continue;
+      cpd.atom = old.fragmentOf(cpd.atom).find((id) => now.has(id)) ?? cpd.atom;
+    }
   }
 
   private mergeProblems(): void {
@@ -176,6 +200,8 @@ export class Editor {
     this.doc.curves ??= [];
     this.doc.arcs ??= [];
     this.dropOrphanCurves(this.doc);
+    this.reattachNumbers();
+    renumber(this.doc);
     this.idx = new Index(this.doc);
     if (this.doc.models?.length) {
       for (const m of this.doc.models) m.atoms = m.atoms.filter((id) => this.idx.atom.has(id));
@@ -345,7 +371,7 @@ export class Editor {
       ...clone(d),
       atoms: clone(d.atoms.filter((a) => ids.has(a.id))),
       bonds: clone(d.bonds.filter((b) => ids.has(b.a) && ids.has(b.b))),
-      texts: clone(d.texts.filter((t) => this.sel.texts.has(t.id))),
+      texts: clone(d.texts.filter((t) => this.sel.texts.has(t.id) || (t.cpd?.atom !== undefined && ids.has(t.cpd.atom)))),
       arrows: clone(d.arrows.filter((a) => this.sel.arrows.has(a.id))),
       curves: clone(d.curves.filter((k) => this.sel.curves.has(k.id) || (this.anchorIn(k.from, ids) && this.anchorIn(k.to, ids)))).map((k) => ({
         ...k,
@@ -357,6 +383,7 @@ export class Editor {
       rings: d.rings && clone(d.rings.filter((r) => all(r.atoms))),
       highlights: d.highlights && clone(d.highlights.filter((h) => all(h.atoms))).map((h) => ({ ...h, bonds: h.bonds.filter((b) => this.sel.bonds.has(b) || (() => { const x = this.idx.bond.get(b); return !!x && ids.has(x.a) && ids.has(x.b); })()) })),
       models: d.models && clone(d.models.filter((m) => all(m.atoms))),
+      stereo: d.stereo && { atoms: d.stereo.atoms.filter(([id]) => ids.has(id)), bonds: d.stereo.bonds.filter(([id]) => { const b = this.idx.bond.get(id); return !!b && ids.has(b.a) && ids.has(b.b); }) },
     };
   }
 
@@ -407,12 +434,18 @@ export class Editor {
     this.change(() => this.translateSelection(dx, dy));
   }
 
+  /** Captions that move with the selection: the chosen ones, and the numbers of chosen molecules. */
+  private movingTexts(): TextBox[] {
+    const ids = this.selectedAtomIds();
+    return this.doc.texts.filter((t) => this.sel.texts.has(t.id) || (t.cpd?.atom !== undefined && ids.has(t.cpd.atom)));
+  }
+
   private translateSelection(dx: number, dy: number): void {
     for (const id of this.selectedAtomIds()) {
       const a = this.idx.atom.get(id)!;
       a.x += dx; a.y += dy;
     }
-    for (const t of this.doc.texts) if (this.sel.texts.has(t.id)) { t.x += dx; t.y += dy; }
+    for (const t of this.movingTexts()) { t.x += dx; t.y += dy; }
     for (const a of this.doc.arrows) if (this.sel.arrows.has(a.id)) { a.x1 += dx; a.y1 += dy; a.x2 += dx; a.y2 += dy; }
     for (const k of this.doc.curves) if (this.sel.curves.has(k.id)) {
       for (const e of [k.from, k.to]) if (e.kind === "point") { e.x += dx; e.y += dy; }
@@ -422,6 +455,7 @@ export class Editor {
 
   private anchorIn(a: Anchor, atomIds: Set<number>): boolean {
     if (a.kind === "atom") return atomIds.has(a.id);
+    if (a.kind === "gap") return atomIds.has(a.a) && atomIds.has(a.b);
     if (a.kind === "bond") {
       const b = this.idx.bond.get(a.id);
       return !!b && atomIds.has(b.a) && atomIds.has(b.b);
@@ -435,7 +469,7 @@ export class Editor {
   /** Curved arrows whose atom or bond was deleted are removed with it. */
   private dropOrphanCurves(d: Doc): void {
     const atoms = new Set(d.atoms.map((a) => a.id)), bonds = new Set(d.bonds.map((b) => b.id));
-    const ok = (a: Anchor) => a.kind === "point" || (a.kind === "atom" ? atoms.has(a.id) : bonds.has(a.id));
+    const ok = (a: Anchor) => a.kind === "point" || (a.kind === "gap" ? atoms.has(a.a) && atoms.has(a.b) : a.kind === "atom" ? atoms.has(a.id) : bonds.has(a.id));
     d.curves = d.curves.filter((k) => ok(k.from) && ok(k.to));
     // ring shading goes when any ring atom does; highlights just lose the deleted parts
     d.fills = (d.fills ?? []).filter((f) => f.atoms.every((id) => atoms.has(id)));
@@ -453,7 +487,7 @@ export class Editor {
     this.change(() => {
       const fx = (x: number) => (axis === "h" ? 2 * cx - x : x), fy = (y: number) => (axis === "v" ? 2 * cy - y : y);
       for (const id of this.selectedAtomIds()) { const a = this.idx.atom.get(id)!; a.x = fx(a.x); a.y = fy(a.y); }
-      for (const t of this.doc.texts) if (this.sel.texts.has(t.id)) { t.x = fx(t.x); t.y = fy(t.y); }
+      for (const t of this.movingTexts()) { t.x = fx(t.x); t.y = axis === "v" && t.cpd ? t.y : fy(t.y); }
       for (const a of this.doc.arrows) if (this.sel.arrows.has(a.id)) { a.x1 = fx(a.x1); a.y1 = fy(a.y1); a.x2 = fx(a.x2); a.y2 = fy(a.y2); }
       const ids = this.selectedAtomIds();
       for (const k of this.doc.curves) if (this.sel.curves.has(k.id) || (this.anchorIn(k.from, ids) && this.anchorIn(k.to, ids))) {
@@ -628,8 +662,13 @@ export class Editor {
     if (best) return best;
     for (const a of this.doc.arrows) {
       const tE = this.tol(8);
+      if (a.shape === "image" && !(this.sel.arrows.has(a.id) && this.sel.arrows.size === 1)) continue;
       if (dist(p, { x: a.x1, y: a.y1 }) < tE) return { kind: "arrow", id: a.id, end: 1 };
       if (dist(p, { x: a.x2, y: a.y2 }) < tE) return { kind: "arrow", id: a.id, end: 2 };
+      if (a.shape === "image") continue; // behind everything: see below
+      if (a.shape === "pocket") { if (outlineDistance(a, p) < this.tol(6)) return { kind: "arrow", id: a.id }; continue; }
+      if (a.kind === "fork" && forkPaths(a).some((g) => curveDistance({ p0: g.split, c1: g.c1, c2: g.c2, p3: g.p3 } as Parameters<typeof curveDistance>[0], p) < this.tol(6))) return { kind: "arrow", id: a.id };
+      if (conditionBoxes(this.doc.style, a).some((b) => lp.x >= b.x0 - 2 && lp.x <= b.x1 + 2 && lp.y >= b.y0 - 2 && lp.y <= b.y1 + 2)) return { kind: "arrow", id: a.id };
       if (a.kind === "shape") {
         const t = this.tol(5);
         if (p.x >= Math.min(a.x1, a.x2) - t && p.x <= Math.max(a.x1, a.x2) + t && p.y >= Math.min(a.y1, a.y2) - t && p.y <= Math.max(a.y1, a.y2) + t) return { kind: "arrow", id: a.id };
@@ -654,7 +693,14 @@ export class Editor {
     }
     for (const a of this.doc.arcs) {
       const w = (a.w ?? this.doc.style.arrowWidth * 5) / this.L;
+      const t = arcCaption(this.doc, a), tb = t && textBoxBounds(this.doc, t), x = p.x * this.L, y = p.y * this.L;
+      if (tb && x >= tb.x0 - 3 && x <= tb.x1 + 3 && y >= tb.y0 - 3 && y <= tb.y1 + 3) return { kind: "arc", id: a.id };
       if (arcDistance(a, p) < Math.max(this.tol(6), w)) return { kind: "arc", id: a.id };
+    }
+    // pictures lie under the drawing, and only the select and erase tools take hold of them
+    if (this.tool.kind === "select" || this.tool.kind === "erase") for (const a of [...this.doc.arrows].reverse()) {
+      if (a.shape !== "image" || a.lock) continue;
+      if (p.x >= Math.min(a.x1, a.x2) && p.x <= Math.max(a.x1, a.x2) && p.y >= Math.min(a.y1, a.y2) && p.y <= Math.max(a.y1, a.y2)) return { kind: "arrow", id: a.id };
     }
     return null;
   }
@@ -1137,6 +1183,12 @@ export class Editor {
   }
 
   /** Centre for a w×h symbol next to the atom under `p` (null if no atom there): clear of its bonds and label. */
+  /** Like anchorAt, for a head: open space halfway to another atom stands for the bond about to form. */
+  private headAt(from: Anchor, p: Pt, h: Hit): Anchor {
+    const a = this.anchorAt(p, h);
+    return a.kind === "point" ? gapNear(this.idx, from, p) ?? a : a;
+  }
+
   private besideAtom(p: Pt, w: number, h: number): Pt | null {
     const h0 = this.hitTest(p);
     if (h0?.kind !== "atom") return null;
@@ -1251,7 +1303,13 @@ export class Editor {
         if (a.kind === "shape") {
           const sq = SHAPE.get(a.shape ?? "")?.square || e.shiftKey;
           let q = p;
-          if (sq) { const m = Math.max(Math.abs(p.x - o.x), Math.abs(p.y - o.y)); q = { x: o.x + Math.sign(p.x - o.x || 1) * m, y: o.y + Math.sign(p.y - o.y || 1) * m }; }
+          if (a.shape === "image" && !e.shiftKey) {
+            // a picture keeps its proportions; Shift lets it stretch
+            const w = Math.abs(a.x2 - a.x1) || 1, h = Math.abs(a.y2 - a.y1) || 1;
+            const k = Math.max(0.05, Math.abs(p.x - o.x) / w, Math.abs(p.y - o.y) / h);
+            const own = d.end === 1 ? { x: a.x1, y: a.y1 } : { x: a.x2, y: a.y2 };
+            q = { x: o.x + (own.x - o.x) * k, y: o.y + (own.y - o.y) * k };
+          } else if (sq) { const m = Math.max(Math.abs(p.x - o.x), Math.abs(p.y - o.y)); q = { x: o.x + Math.sign(p.x - o.x || 1) * m, y: o.y + Math.sign(p.y - o.y || 1) * m }; }
           if (d.end === 1) { a.x1 = q.x; a.y1 = q.y; } else { a.x2 = q.x; a.y2 = q.y; }
           this.idx = new Index(this.doc);
           break;
@@ -1333,12 +1391,20 @@ export class Editor {
       if (this.scaleAsPicture && k !== 1) a.s = (a.s ?? 1) * k;
     }
     if (this.scaleAsPicture && k !== 1) for (const b of this.doc.bonds) if (this.sel.bonds.has(b.id)) b.s = (b.s ?? 1) * k;
-    for (const t of this.doc.texts) if (this.sel.texts.has(t.id)) {
+    for (const t of this.movingTexts()) {
       const q = f(t);
       t.x = q.x; t.y = q.y;
       if (this.scaleAsPicture && k !== 1) t.size = (t.size ?? this.doc.style.captionSize) * k;
     }
     for (const a of this.doc.arrows) if (this.sel.arrows.has(a.id)) {
+      if (a.shape === "pocket") { setOutline(a, outlineOf(a).map(f)); continue; }
+      if (a.shape === "image" || a.shape === "profile") {
+        // a picture moves and grows with the rest but stays upright
+        const c = f({ x: (a.x1 + a.x2) / 2, y: (a.y1 + a.y2) / 2 }), w = ((a.x2 - a.x1) / 2) * k, h = ((a.y2 - a.y1) / 2) * k;
+        a.x1 = c.x - w; a.y1 = c.y - h; a.x2 = c.x + w; a.y2 = c.y + h;
+        if (a.shape === "profile" && this.scaleAsPicture && k !== 1) a.s = (a.s ?? 1) * k;
+        continue;
+      }
       const p1 = f({ x: a.x1, y: a.y1 }), p2 = f({ x: a.x2, y: a.y2 });
       a.x1 = p1.x; a.y1 = p1.y; a.x2 = p2.x; a.y2 = p2.y;
       if (this.scaleAsPicture && k !== 1) a.s = (a.s ?? 1) * k;
@@ -1358,6 +1424,7 @@ export class Editor {
       const v = vec(1, 0);
       const turn = Math.atan2(v.y, v.x);
       a.x = q.x; a.y = q.y; a.r *= Math.hypot(v.x, v.y); a.a0 += turn; a.a1 += turn;
+      if (this.scaleAsPicture && k !== 1 && a.text) a.ts = (a.ts ?? this.doc.style.captionSize) * k;
     }
   }
 
@@ -1399,7 +1466,7 @@ export class Editor {
       case "curve": {
         if (!d.moved) break;
         const skip = new Set<number>(d.from.kind === "atom" ? [d.from.id] : []);
-        const to = this.anchorAt(p, this.hitTest(p, { skipAtoms: skip, letters: true }));
+        const to = this.headAt(d.from, p, this.hitTest(p, { skipAtoms: skip, letters: true }));
         if (JSON.stringify(to) === JSON.stringify(d.from)) break;
         const P = d.start, Q = anchorPoint(this.idx, to)!;
         const head = this.tool.kind === "curved" ? this.tool.head : "full";
@@ -1415,7 +1482,7 @@ export class Editor {
         this.change(() => {
           const k = this.doc.curves.find((x) => x.id === d.id)!;
           const nk = now.curves.find((x) => x.id === d.id)!;
-          let anchor = h?.kind === "atom" || h?.kind === "bond" ? this.anchorAt(p, h) : d.end === 1 ? nk.from : nk.to;
+          let anchor = h?.kind === "atom" || h?.kind === "bond" ? this.anchorAt(p, h) : d.end === 1 ? nk.from : gapNear(this.idx, k.from, p) ?? nk.to;
           // dropped on the O of an OH, not its H: stay there
           if (h?.kind === "atom" && anchor.kind === "atom" && !anchor.h && this.labelBoxes.get(h.id)?.h) anchor = { ...anchor, h: false };
           if (d.end === 1) k.from = anchor; else k.to = anchor;
@@ -1448,7 +1515,7 @@ export class Editor {
           } else {
             const [w, h] = def?.size ?? [1, 1];
             // a charge or δ symbol clicked onto an atom goes beside it, in its most open spot
-            const at = id.startsWith("sym-") ? this.besideAtom(d.start, w, h) : null;
+            const at = id.startsWith("sym-") && !def?.free ? this.besideAtom(d.start, w, h) : null;
             const c = at ?? d.start;
             x1 = c.x - w / 2; y1 = c.y - h / 2; x2 = c.x + w / 2; y2 = c.y + h / 2;
           }
@@ -1540,6 +1607,8 @@ export class Editor {
     else if (h?.kind === "atom") this.selectFragment(h.id, e.shiftKey);
     else if (h?.kind === "bond") this.selectFragment(this.idx.bond.get(h.id)!.a, e.shiftKey);
     else if (h?.kind === "text") this.onEditText(this.doc.texts.find((t) => t.id === h.id)!, false);
+    else if (h?.kind === "arrow") this.onEditArrow(h.id);
+    else if (h?.kind === "arc") this.onEditArc(h.id);
   }
 
   // ---------- keyboard (called by ui.ts) ----------
@@ -1598,7 +1667,7 @@ export class Editor {
   // ---------- rendering ----------
 
   render(): void {
-    const r = renderDoc(this.doc, this.idx, this.morph);
+    const r = renderDoc(this.doc, this.idx, this.morph, true);
     const L = this.L;
     this.labelBoxes = r.labels;
     const ov: string[] = [];
@@ -1774,10 +1843,15 @@ export class Editor {
       ov.push(ghost([...pts, pts[0]]));
     } else if (d?.kind === "curve" && d.moved) {
       const h2 = this.hitTest(d.cur, { skipAtoms: new Set(d.from.kind === "atom" ? [d.from.id] : []), letters: true });
-      const to = this.anchorAt(d.cur, h2);
+      const to = this.headAt(d.from, d.cur, h2);
       const Q = anchorPoint(this.idx, to)!;
       const g = this.curve({ id: -1, from: d.from, to, ...this.bendFor(d.from, d.start, Q), head: "full" });
       if (g) ov.push(`<path d="${curvePath(g)}" fill="none" stroke="#5a82ff" stroke-width="${Math.max(sw, this.doc.style.arrowWidth)}"/>`);
+      if (to.kind === "gap") {
+        // the bond it will form
+        const A = this.idx.atom.get(to.a)!, B = this.idx.atom.get(to.b)!;
+        ov.push(`<line x1="${A.x * L}" y1="${A.y * L}" x2="${B.x * L}" y2="${B.y * L}" stroke="#5a82ff" stroke-width="${sw * 1.5}" stroke-dasharray="${5 / this.zoom} ${4 / this.zoom}"/>`);
+      }
       if (to.kind !== "point") ov.push(`<circle cx="${Q.x * L}" cy="${Q.y * L}" r="${L * 0.3}" fill="rgba(90,130,255,0.2)"/>`);
     } else if (d?.kind === "residue") {
       const ang = d.moved ? snapAngle(angleOf(d.start, d.cur), 15) : -Math.PI / 2;
