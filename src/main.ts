@@ -2,6 +2,7 @@ import { SHAPES, SHAPE, shapeIcon, type ShapeGroup } from "./render/shapes";
 import { createRichEditor, type RichEditor, type RichCommand } from "./editor/richtext";
 import "./style.css";
 import { Editor, isTyping, type Hit, type Tool } from "./editor/editor";
+import { colourPick, panelEdge, panelHidden, shared, sliderize } from "./ui/panel";
 import { showMenu, closeMenu, toast, dialog, swatches, esc, type MenuItem } from "./editor/menu";
 import type { Anchor, Arc, Atom, Bond, Doc, StyleSpec, TextBox } from "./model/types";
 import { HALO_COLOURS } from "./model/types";
@@ -730,6 +731,8 @@ function appearanceItems(): MenuItem[] {
     { heading: "Accent colour" },
     ...ACCENTS.map(([n, c]) => ({ label: n, checked: appearance.accent === c, action: () => { appearance.accent = c; applyAppearance(); } })),
     { sep: true },
+    { label: "Side panel", checked: !panelHidden(), action: () => edge.toggle() },
+    { sep: true },
     { heading: "Theme" },
     ...([["system", IS_MAC ? "Match the Mac" : "Match the system"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, l]) => ({ label: l, checked: appearance.theme === v, action: () => { appearance.theme = v; applyAppearance(); } })),
   ];
@@ -1416,14 +1419,25 @@ function row(label: string, control: HTMLElement): HTMLElement {
   r.appendChild(control);
   return r;
 }
-function seg<T extends string | number>(opts: [T, string][], value: T | undefined, onPick: (v: T) => void): HTMLElement {
+function seg<T extends string | number>(opts: [T, string, string?][], value: T | undefined, onPick: (v: T) => void): HTMLElement {
   const s = document.createElement("div");
   s.className = "seg";
-  for (const [v, l] of opts) {
+  for (const [v, l, tip] of opts) {
     const b = document.createElement("button");
     b.textContent = l;
+    if (tip) b.title = tip;
     if (v === value) b.className = "on";
     b.addEventListener("click", () => onPick(v));
+    s.appendChild(b);
+  }
+  return s;
+}
+/** A strip of buttons that each do something once. */
+function tools(items: [string, string, () => void][]): HTMLElement {
+  const s = Object.assign(document.createElement("div"), { className: "seg" });
+  for (const [label, title, fn] of items) {
+    const b = Object.assign(document.createElement("button"), { textContent: label, title });
+    b.addEventListener("click", fn);
     s.appendChild(b);
   }
   return s;
@@ -1442,39 +1456,80 @@ function h3(text: string) {
 
 let infoToken = 0;
 
-/** Side panel: each heading and the rows under it become one card. */
-function renderPanel() {
-  const p = $("#panel");
-  fillPanel(p);
-  const kids = [...p.children];
-  p.innerHTML = "";
+let sliding = false;
+const FOLD_KEY = "mechdraw.panelFolds";
+const folds = new Set<string>(JSON.parse(localStorage.getItem(FOLD_KEY) || "[]"));
+
+/** Cards of a panel part: each heading and the rows under it become one, which folds with a click on the heading. */
+function cards(into: HTMLElement, from: HTMLElement) {
   let card: HTMLElement | null = null;
-  for (const k of kids) {
+  for (const k of [...from.children]) {
     if (k.tagName === "H3" || !card) {
       card = document.createElement("div");
       card.className = "card";
-      p.appendChild(card);
+      into.appendChild(card);
+      if (k.tagName === "H3") {
+        const name = k.textContent!.replace(/ ?\(?\d+.*$/, ""), box = card;
+        box.classList.toggle("closed", folds.has(name));
+        k.addEventListener("click", () => {
+          if (folds.has(name)) folds.delete(name); else folds.add(name);
+          box.classList.toggle("closed", folds.has(name));
+          localStorage.setItem(FOLD_KEY, JSON.stringify([...folds]));
+        });
+      }
     }
     card.appendChild(k);
   }
-  // number fields for sizes get a slider beside them
-  p.querySelectorAll<HTMLInputElement>('.row input[type="number"][data-slider]').forEach(sliderize);
 }
 
-function sliderize(num: HTMLInputElement) {
-  const r = document.createElement("input");
-  r.type = "range";
-  r.min = num.min || "4";
-  r.max = num.dataset.slider || "36";
-  r.step = num.step || "0.5";
-  r.value = num.value;
-  r.addEventListener("input", () => (num.value = r.value));
-  r.addEventListener("change", () => num.dispatchEvent(new Event("change")));
-  num.addEventListener("input", () => (r.value = num.value));
-  const wrap = document.createElement("div");
-  wrap.className = "slider";
-  num.replaceWith(wrap);
-  wrap.append(r, num);
+/** Side panel: the look of the selection above, its chemistry below. Both are always in view. */
+function renderPanel() {
+  if (sliding) return; // the slider being dragged lives in the panel
+  const p = $("#panel");
+  const top = p.querySelector(".look")?.scrollTop ?? 0;
+  document.querySelector(".palette")?.dispatchEvent(new Event("dismiss"));
+  const look = Object.assign(document.createElement("section"), { className: "look" });
+  const chemistry = Object.assign(document.createElement("section"), { className: "chemistry" });
+  const tmp = document.createElement("div");
+  fillPanel(tmp);
+  cards(look, tmp);
+  tmp.replaceChildren();
+  chemistryPanel(tmp);
+  cards(chemistry, tmp);
+  p.replaceChildren(look, chemistry);
+  // number fields for sizes get a slider beside them
+  const live = {
+    start: () => { sliding = true; ed.history.hold(true); },
+    end: () => { sliding = false; ed.history.hold(false); renderPanel(); },
+  };
+  p.querySelectorAll<HTMLInputElement>('.row input[type="number"][data-slider]').forEach((n) => sliderize(n, live));
+  look.scrollTop = top;
+}
+
+/** The molecule the chemistry part is about: the selected one, or the only one on the page. */
+function chemistryPanel(p: HTMLElement) {
+  const atoms = ed.selectedAtomIds();
+  for (const b of ed.doc.bonds) if (ed.sel.bonds.has(b.id)) { atoms.add(b.a); atoms.add(b.b); }
+  const real = ed.idx.fragments().filter((f) => f.some((id) => ed.idx.atom.get(id)!.el !== "*"));
+  if (atoms.size) moleculeInfo(p, atoms);
+  else if (!ed.hasSelection && real.length === 1) moleculeInfo(p, new Set(real[0]));
+  else {
+    p.appendChild(h3("Chemistry"));
+    infoToken++;
+    p.appendChild(Object.assign(document.createElement("div"), { className: "hint", textContent: real.length > 1 ? `${real.length} molecules on the page. Select one to see its name, formula and mass, or to turn it into 3D.` : real.length ? "Select the molecule to see its name, formula and mass." : "The name, formula and mass of what you draw appear here." }));
+  }
+  if (ed.problems.size) {
+    // one line per distinct problem; clicking selects every atom it concerns
+    const byMsg = new Map<string, number[]>();
+    for (const [id, msg] of ed.problems) byMsg.set(msg, [...(byMsg.get(msg) ?? []), id]);
+    p.appendChild(h3(`Chemistry problems (${byMsg.size})`));
+    for (const [msg, ids] of byMsg) {
+      const d = Object.assign(document.createElement("div"), { className: "problem", textContent: msg });
+      d.title = ids.length > 1 ? `Click to select these ${ids.length} atoms` : "Click to select this atom";
+      d.addEventListener("click", () => ed.selectAtoms(ids));
+      p.appendChild(d);
+    }
+  }
 }
 
 function fillPanel(p: HTMLElement) {
@@ -1498,22 +1553,10 @@ function fillPanel(p: HTMLElement) {
     p.appendChild(row("Column guide", col));
     if (ed.tool.kind === "curved" || ed.tool.kind === "arrow") {
       p.appendChild(h3("New arrows"));
-      p.appendChild(row("Colour", arrowColourSwatches()));
+      p.appendChild(row("Colour", colourPick(ed.arrowColor ?? "#000000", (c) => { ed.arrowColor = c; ed.savePrefs(); renderPanel(); })));
     }
   }
   if (textEditing?.t && !ed.sel.texts.size) textPanel(p, [textEditing.t]);
-  if (ed.problems.size) {
-    // one line per distinct problem; clicking selects every atom it concerns
-    const byMsg = new Map<string, number[]>();
-    for (const [id, msg] of ed.problems) byMsg.set(msg, [...(byMsg.get(msg) ?? []), id]);
-    p.appendChild(h3(`Chemistry problems (${byMsg.size})`));
-    for (const [msg, ids] of byMsg) {
-      const d = Object.assign(document.createElement("div"), { className: "problem", textContent: msg });
-      d.title = ids.length > 1 ? `Click to select these ${ids.length} atoms` : "Click to select this atom";
-      d.addEventListener("click", () => ed.selectAtoms(ids));
-      p.appendChild(d);
-    }
-  }
 }
 
 /** Residue names and free text labels: the side panel shows text settings, not atom chemistry. */
@@ -1561,7 +1604,7 @@ function labelStyleRows(p: HTMLElement, a: Atom) {
     script.appendChild(b);
   }
   p.appendChild(row("Script", script));
-  p.appendChild(row("Colour", keepFocus(swatches((c) => ed.setAtom(a.id, { color: c })))));
+  p.appendChild(row("Colour", colourPick(a.color ?? "#000000", (c) => ed.setAtom(a.id, { color: c }))));
 }
 
 function atomPanel(p: HTMLElement, a: Atom) {
@@ -1576,7 +1619,7 @@ function atomPanel(p: HTMLElement, a: Atom) {
   p.appendChild(row("Radical", seg<number>([[0, "none"], [1, "•"], [2, "••"]], a.radical ?? 0, (v) => ed.setAtom(a.id, { radical: v || undefined }))));
   p.appendChild(row("Isotope", input(a.isotope ? String(a.isotope) : "", (v) => ed.setAtom(a.id, { isotope: parseInt(v, 10) || undefined }), "e.g. 13")));
   p.appendChild(row("Atom tag", input(a.tag ?? "", (v) => ed.setAtom(a.id, { tag: v || undefined }), "C1, O1, N_ε")));
-  if (!styled) p.appendChild(row("Colour", swatches((c) => ed.setAtom(a.id, { color: c }))));
+  if (!styled) p.appendChild(row("Colour", colourPick(a.color ?? "#000000", (c) => ed.setAtom(a.id, { color: c }))));
   const chk = document.createElement("input");
   chk.type = "checkbox";
   chk.checked = !!a.noCheck;
@@ -1593,7 +1636,6 @@ function atomPanel(p: HTMLElement, a: Atom) {
     });
     p.appendChild(row("Group", b));
   }
-  moleculeInfo(p, new Set([a.id]));
 }
 
 function labelText(a: Atom): string {
@@ -1613,8 +1655,7 @@ function bondPanel(p: HTMLElement, b: Bond) {
   flip.textContent = "Flip direction";
   flip.addEventListener("click", () => ed.setBond(b.id, { a: b.b, b: b.a }));
   p.appendChild(row("", flip));
-  p.appendChild(row("Colour", swatches((c) => ed.setBond(b.id, { color: c }))));
-  moleculeInfo(p, new Set([b.a, b.b]));
+  p.appendChild(row("Colour", colourPick(b.color ?? "#000000", (c) => ed.setBond(b.id, { color: c }))));
 }
 
 function selectionPanel(p: HTMLElement, atoms: Atom[], bonds: Bond[]) {
@@ -1625,49 +1666,42 @@ function selectionPanel(p: HTMLElement, atoms: Atom[], bonds: Bond[]) {
     const nArrows = ed.sel.arrows.size + ed.sel.curves.size + ed.sel.arcs.size;
     if (nArrows) parts.push(`${nArrows} arrows`);
     p.appendChild(Object.assign(document.createElement("div"), { className: "hint", textContent: parts.join(", ") }));
+    const inSel = [...atoms, ...bonds];
+    p.appendChild(row("Colour", colourPick(shared(inSel.map((x) => x.color), "#000000"), colourSelection)));
+    const ids = new Set(atoms.map((x) => x.id));
+    if (atoms.length) {
+      const halo = (ed.doc.highlights ?? []).filter((h) => h.atoms.some((id) => ids.has(id)));
+      p.appendChild(row("Highlight", colourPick(halo.length ? shared(halo.map((h) => h.color)) : undefined, highlightSelection, HALO_COLOURS)));
+    }
+    p.appendChild(row("Arrange", tools([["↔", "Flip left to right", () => ed.flip("h")], ["↕", "Flip top to bottom", () => ed.flip("v")], ["Bond length", "Give all bonds the length of the drawing style", () => ed.normaliseBondLength()]])));
+    // line up several molecules against each other
+    if (ed.idx.fragments().filter((f) => f.some((id) => ids.has(id))).length + ed.sel.texts.size > 1) p.appendChild(row("Align", tools([
+      ["⇤", "Align left edges", () => alignSelection("left")], ["↔", "Align centres", () => alignSelection("centre")], ["⇥", "Align right edges", () => alignSelection("right")],
+      ["⤒", "Align tops", () => alignSelection("top")], ["↕", "Align middles", () => alignSelection("middle")], ["⤓", "Align bottoms", () => alignSelection("bottom")],
+    ])));
     const pic = document.createElement("input");
     pic.type = "checkbox";
     pic.checked = ed.scaleAsPicture;
     pic.addEventListener("change", () => { ed.scaleAsPicture = pic.checked; ed.savePrefs(); });
-    p.appendChild(row("Resize lines & text too", pic));
-    p.appendChild(row("Colour", swatches((c) => colourSelection(c))));
-    if (atoms.length) {
-      p.appendChild(row("Highlight", swatches(highlightSelection, true, HALO_COLOURS)));
-      if (ringsInSelection().length) {
-        p.appendChild(row("Shade rings", swatches((c) => shadeRings(ringsInSelection(), c, fillGradient), true, RING_COLOURS)));
-        p.appendChild(row("", seg<number>([[0, "flat"], [1, "gradient"]], fillGradient ? 1 : 0, (v) => { fillGradient = !!v; const rs = ringsInSelection(); const f = rs.map(findFill).find(Boolean); if (f) shadeRings(rs, f.color, fillGradient); })));
-        // delocalised electrons and charge drawn in the ring
-        const rs = ringsInSelection();
-        const m = rs.map(findMark).find(Boolean);
-        const cur: RingMarkKind = !m ? "none" : m.span ? "arc" : m.dashed ? "dashed" : "circle";
-        const opts: [RingMarkKind, string][] = [["none", "none"], ["circle", "circle"], ["dashed", "dashed"]];
-        if (rs.some((r) => ncnSpan(r))) opts.push(["arc", "N–C–N"]);
-        p.appendChild(row("Delocalised", seg<RingMarkKind>(opts, cur, (v) => void markRings(rs, v, m?.sign))));
-        if (m) p.appendChild(row("Charge in ring", seg<string>([["", "none"], ["+", "+"], ["−", "−"], ["δ+", "δ+"]], m.sign ?? "", (v) => void markRings(rs, cur, v))));
-      }
+    const scale = row("Resize lines and text too", pic);
+    scale.classList.add("check");
+    scale.title = "When the selection is resized, its lines and letters grow with it";
+    p.appendChild(scale);
+    const rs = atoms.length ? ringsInSelection() : [];
+    if (rs.length) {
+      p.appendChild(h3(rs.length > 1 ? `Rings (${rs.length})` : "Ring"));
+      const fills = rs.map(findFill);
+      p.appendChild(row("Shade", colourPick(fills.some(Boolean) ? shared(fills.map((f) => f?.color), "none") : undefined, (c) => shadeRings(rs, c, fillGradient), RING_COLOURS)));
+      if (fills.some(Boolean)) p.appendChild(row("", seg<number>([[0, "flat"], [1, "gradient"]], fills.find(Boolean)!.gradient ? 1 : 0, (v) => { fillGradient = !!v; shadeRings(rs, fills.find(Boolean)!.color, fillGradient); })));
+      // delocalised electrons and charge drawn in the ring
+      const m = rs.map(findMark).find(Boolean);
+      const cur: RingMarkKind = !m ? "none" : m.span ? "arc" : m.dashed ? "dashed" : "circle";
+      const opts: [RingMarkKind, string, string][] = [["none", "═", "Alternating double bonds"], ["circle", "◯", "Circle"], ["dashed", "◌", "Dashed circle"]];
+      if (rs.some((r) => ncnSpan(r))) opts.push(["arc", "NCN", "Dashed arc over N–C–N, as in protonated His"]);
+      p.appendChild(row("Electrons", seg<RingMarkKind>(opts, cur, (v) => void markRings(rs, v, m?.sign))));
+      if (m) p.appendChild(row("Charge", seg<string>([["", "none"], ["+", "+"], ["−", "−"], ["δ+", "δ+"]], m.sign ?? "", (v) => void markRings(rs, cur, v))));
     }
-    const flips = document.createElement("div");
-    flips.className = "seg";
-    for (const [l, fn] of [["Flip ↔", () => ed.flip("h")], ["Flip ↕", () => ed.flip("v")], ["Bond length", () => ed.normaliseBondLength()]] as const) {
-      const b = document.createElement("button");
-      b.textContent = l;
-      b.addEventListener("click", fn);
-      flips.appendChild(b);
-    }
-    p.appendChild(row("Arrange", flips));
-    // line up several molecules against each other
-    const align = document.createElement("div");
-    align.className = "seg";
-    for (const [l, how, tip] of [["⇤", "left", "Align left edges"], ["↔", "centre", "Align centres"], ["⇥", "right", "Align right edges"], ["⤒", "top", "Align tops"], ["↕", "middle", "Align middles"], ["⤓", "bottom", "Align bottoms"]] as const) {
-      const b = document.createElement("button");
-      b.textContent = l;
-      b.title = tip;
-      b.addEventListener("click", () => alignSelection(how));
-      align.appendChild(b);
-    }
-    p.appendChild(row("Align", align));
   }
-  if (atoms.length) moleculeInfo(p, ed.selectedAtomIds());
   const texts = ed.doc.texts.filter((t) => ed.sel.texts.has(t.id));
   if (texts.length === 1 && texts[0].cpd) compoundRows(p, texts[0]);
   if (texts.length) textPanel(p, texts);
@@ -1747,7 +1781,7 @@ function textPanel(p: HTMLElement, texts: TextBox[]) {
     script.appendChild(b);
   }
   p.appendChild(row("Script", script));
-  p.appendChild(row("Colour", keepFocus(swatches((c) => set((t) => (t.color = c))))));
+  p.appendChild(row("Colour", colourPick(shared(texts.map((t) => t.color), "#000000"), (c) => set((t) => (t.color = c)))));
   p.appendChild(row("Background", keepFocus(seg<string>([["none", "none"], ["pill", "pill"], ["rect", "box"]], first.box ?? "none", (v) => set((t) => { t.box = v === "none" ? undefined : (v as TextBox["box"]); if (t.box) t.fill ??= "#D9D9D9"; })))));
 }
 
@@ -1915,7 +1949,7 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     if (straight.length) p.appendChild(row("Line", seg<string>([["solid", "solid"], ["dash", "dashed"]], straight[0].dash ? "dash" : "solid", (v) => set(() => straight.forEach((a) => (a.dash = v === "dash" || undefined))))));
     void dashable;
   }
-  if (curves.length) p.appendChild(row("Electrons", seg<string>([["full", "pair"], ["half", "one (fishhook)"]], curves.every((k) => k.head === "half") ? "half" : "full", (v) => set(() => curves.forEach((k) => (k.head = v as "full" | "half"))))));
+  if (curves.length) p.appendChild(row("Electrons", seg<string>([["full", "pair"], ["half", "one"]], curves.every((k) => k.head === "half") ? "half" : "full", (v) => set(() => curves.forEach((k) => (k.head = v as "full" | "half"))))));
   // which letter of OH the electrons come from
   const letters = curves.map((k) => ed.startLetter(k));
   if (letters.length && letters.every((x) => x)) {
@@ -1924,7 +1958,7 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
   // a molecule joining or leaving the step (H2O in, EtOH out)
   const sided = [...straight.filter((a) => ["reaction", "half"].includes(a.kind)), ...arcs];
   if (sided.length) {
-    p.appendChild(row("Side arrow", seg<string>([["", "none"], ["in", "in"], ["out", "out"], ["both", "in + out"]], sided[0].side ?? "", (v) => set(() => sided.forEach((a) => (a.side = (v || undefined) as Arrow["side"]))))));
+    p.appendChild(row("Side arrow", seg<string>([["", "none"], ["in", "in"], ["out", "out"], ["both", "in+out"]], sided[0].side ?? "", (v) => set(() => sided.forEach((a) => (a.side = (v || undefined) as Arrow["side"]))))));
     const flippable = sided.filter((a) => a.side);
     // which face the branches are on; in + out always take opposite ones
     const only = flippable[0]?.side === "out" ? "out" : "in";
@@ -1940,10 +1974,9 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
       for (const k of curves) { [k.from, k.to] = [k.to, k.from]; k.cx = -k.cx; k.cy = -k.cy; }
       arcs.forEach(reverseArc);
     }));
-    p.appendChild(row("Direction", rev));
+    p.appendChild(row("", rev));
   }
-  p.appendChild(row("Colour", swatches((c) => set(() => arrows.forEach((a) => (a.color = "a0" in a ? c ?? "#000000" : c))))));
-  p.appendChild(row("New arrows", arrowColourSwatches()));
+  p.appendChild(row("Colour", colourPick(shared(arrows.map((a) => a.color ?? ("a0" in a ? "#808080" : undefined)), "#000000"), (c) => set(() => arrows.forEach((a) => (a.color = "a0" in a ? c ?? "#000000" : c))))));
 }
 
 function colourSelection(c: string | undefined) {
@@ -2161,15 +2194,20 @@ function copyable(el: HTMLElement) {
 }
 
 /** Identity (name, formula, mass, SMILES, InChI…) and the 2D/3D switch for the selected molecule. */
+let lastInfo: { key: string; box: HTMLElement } | null = null;
+
 function moleculeInfo(p: HTMLElement, atomIds: Set<number>) {
-  const box = document.createElement("div");
-  p.appendChild(h3("Identity"));
+  const key = [...atomIds].sort((x, y) => x - y).join();
+  // the same molecule as before keeps what it shows until the new answer is there
+  const box = lastInfo?.key === key ? lastInfo.box : document.createElement("div");
+  p.appendChild(h3("Chemistry"));
   p.appendChild(box);
-  box.className = "hint";
-  box.textContent = "…";
+  if (lastInfo?.box !== box) { box.className = "hint"; box.textContent = "…"; }
+  lastInfo = { key, box };
   const token = ++infoToken;
   const frags = ed.idx.fragments().filter((f) => f.some((id) => atomIds.has(id)));
   const ids = new Set(frags.flat());
+  if (frags.length === 1 && [...ids].some((id) => ed.idx.atom.get(id)?.el !== "*")) box.before(dimensionSwitch(frags[0]));
   if ([...ids].every((id) => ed.idx.atom.get(id)?.el === "*")) {
     box.textContent = "Text label only.";
     return;
@@ -2182,14 +2220,15 @@ function moleculeInfo(p: HTMLElement, atomIds: Set<number>) {
       if (token !== infoToken) return;
       box.className = "identity";
       const ea = elementalAnalysis(info.formula);
-      box.innerHTML = `<div class="row"><label>Name</label><span class="cname">…</span></div>
-        <div class="row"><label>Formula</label><span data-copy="${esc(info.formula)}">${formulaHTML(info.formula)}</span></div>
-        <div class="row"><label>Mol. wt.</label><span data-copy="${info.mw.toFixed(3)}">${info.mw.toFixed(3)} g/mol</span></div>
+      const line = (label: string, text: string, html = esc(text)) => `<div class="row"><label>${label}</label><span class="one" data-copy="${esc(text)}">${html}</span></div>`;
+      const known = frags.length === 1 ? nameCache.get(info.inchikey) : undefined;
+      box.innerHTML = `<div class="cname">${known ?? "…"}</div>
+        <div class="sum"><span data-copy="${esc(info.formula)}">${formulaHTML(info.formula)}</span><span data-copy="${info.mw.toFixed(3)}">${info.mw.toFixed(3)} g/mol</span></div>
         <div class="row stereo" hidden><label>Stereo</label><span></span></div>
-        <div class="row"><label>SMILES</label><span class="mono" data-copy="${esc(info.smiles)}">${esc(info.smiles)}</span></div>
-        ${info.inchi ? `<div class="stack"><label>InChI</label><span class="mono" data-copy="${esc(info.inchi)}">${esc(info.inchi)}</span></div>` : ""}
-        ${info.inchikey ? `<div class="stack"><label>InChIKey</label><span class="mono" data-copy="${esc(info.inchikey)}">${esc(info.inchikey)}</span></div>` : ""}
-        ${ea ? `<div class="stack"><label>Elemental analysis</label><span data-copy="Anal. Calcd for ${esc(info.formula)}: ${ea}.">Anal. Calcd for ${formulaHTML(info.formula)}: ${ea}.</span></div>` : ""}`;
+        ${line("SMILES", info.smiles)}
+        ${info.inchi ? line("InChI", info.inchi) : ""}
+        ${info.inchikey ? line("InChIKey", info.inchikey) : ""}
+        ${ea ? line("Analysis", `Anal. Calcd for ${info.formula}: ${ea}.`, ea) : ""}`;
       copyable(box);
       showName(box.querySelector<HTMLElement>(".cname")!, info.inchikey, frags.length, token);
       void showStereo(box.querySelector<HTMLElement>(".stereo")!, ids, token);
@@ -2231,15 +2270,19 @@ function partInfo(box: HTMLElement, atomIds: Set<number>, frags: number[][], tok
     .catch(() => { if (token === infoToken) box.textContent = "RDKit could not interpret this structure (see Check drawing)."; });
 }
 
-/** 2D / 3D switch for one molecule, with the 3D look. */
-function structureCard(p: HTMLElement, frag: number[]) {
-  p.appendChild(h3("Structure"));
+/** 2D / 3D switch for one molecule. */
+function dimensionSwitch(frag: number[]): HTMLElement {
   const model = (ed.doc.models ?? []).find((m) => frag.some((id) => m.atoms.includes(id)));
-  p.appendChild(row("Show", seg<string>([["2d", "2D"], ["3d", "3D"]], model ? "3d" : "2d", (v) => void (v === "3d" ? to3D(frag) : model && to2D(model.id)))));
-  if (!model) {
-    p.appendChild(Object.assign(document.createElement("div"), { className: "hint", textContent: "3D turns the drawing into a ball-and-stick model in place; drag it to tilt." }));
-    return;
-  }
+  const s = seg<string>([["2d", "2D"], ["3d", "3D", "Turn the drawing into a ball-and-stick model in its place; drag it to tilt"]], model ? "3d" : "2d", (v) => void (v === "3d" ? to3D(frag) : model && to2D(model.id)));
+  s.classList.add("dim");
+  return s;
+}
+
+/** The look of a molecule shown in 3D. */
+function structureCard(p: HTMLElement, frag: number[]) {
+  const model = (ed.doc.models ?? []).find((m) => frag.some((id) => m.atoms.includes(id)));
+  if (!model) return;
+  p.appendChild(h3("3D look"));
   const set = (fn: (m: Model3D) => void) => ed.change((d) => { const m = d.models?.find((x) => x.id === model.id); if (m) fn(m); });
   p.appendChild(row("Style", seg<string>([["ball", "Ball"], ["stick", "Stick"], ["wire", "Wire"], ["space", "Space"]], model.style ?? "ball", (v) => set((m) => (m.style = v as Model3D["style"])))));
   p.appendChild(row("Hydrogens", seg<string>([["all", "All"], ["polar", "Polar"], ["none", "None"]], model.hydrogens ?? "all", (v) => set((m) => (m.hydrogens = v as Model3D["hydrogens"])))));
@@ -3496,6 +3539,7 @@ applyAppearance();
 if (isTauri && IS_MAC) document.body.classList.add("mac-app");
 renderTopbar();
 renderTools();
+const edge = panelEdge($("#panel"));
 renderPanel();
 requestAnimationFrame(() => ed.fitView());
 if (!new URLSearchParams(location.search).has("nowelcome") && !localStorage.getItem("mechdraw.noWelcome")) welcome();
