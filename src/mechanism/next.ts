@@ -7,7 +7,7 @@ import type { Anchor, Atom, Bond, Doc } from "../model/types";
 import { Index, addBond, clone } from "../model/doc";
 import { freeDirection, type Pt } from "../model/geometry";
 import { atomInfo, validate } from "../model/valence";
-import { ABBREVIATIONS } from "../chem/abbreviations";
+import { abbrevOf } from "../chem/abbreviations";
 import { cleanUp, expandAbbreviation, kekulise } from "../chem/rdkit";
 import { H_BOND, fitTransform, separate } from "./draw";
 
@@ -98,7 +98,7 @@ export async function nextStep(src: Doc, ids: Set<number>): Promise<NextStep> {
   let idx = new Index(doc);
   for (const id of new Set(curves.flatMap((k) => arrowAtoms(idx, k)))) {
     const a = idx.atom.get(id);
-    if (a?.label && ABBREVIATIONS[a.label]) await expandAbbreviation(doc, id);
+    if (a?.label && abbrevOf(a.label)) await expandAbbreviation(doc, id);
   }
   localise(doc, curves);
   idx = new Index(doc);

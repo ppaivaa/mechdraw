@@ -44,7 +44,7 @@ it("reports atoms and molecules drawn over each other, covalent salts and unknow
   expect(await notes([[0, 0, "C"], [1, 0, "C"], [0.5, 0.02, "O"]], [[0, 1, 1]])).toMatch(/sits on a bond/);
   expect(await notes([[0, 0, "C"], [1, 1, "C"], [0, 1, "C"], [1, 0, "C"]], [[0, 1, 1], [2, 3, 1]])).toMatch(/across each other/);
   expect(await notes([[0, 0, "C"], [1, 0, "O"], [1.5, 0.87, "Na"]], [[0, 1, 1], [1, 2, 1]])).toMatch(/ionic/);
-  expect(await notes([[0, 0, "C"], [1, 0, "*", { label: "COOCH3", noCheck: true }]], [[0, 1, 1]])).toMatch(/counts as text/);
+  expect(await notes([[0, 0, "C"], [1, 0, "*", { label: "COOCH9", noCheck: true }]], [[0, 1, 1]])).toMatch(/counts as text/);
   expect(await notes([[0, 0, "C"], [1, 0, "*", { label: "Ser195", noCheck: true }]], [[0, 1, 1]])).toBe("");
 });
 it("flags an isotope that doesn't exist", () => {

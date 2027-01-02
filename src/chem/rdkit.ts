@@ -2,7 +2,7 @@ import type { MainModule, Mol } from "@rdkit/rdkit";
 import type { Doc } from "../model/types";
 import { Index, addAtom, addBond, clone } from "../model/doc";
 import { fromMolblock, toMolblock, splitSDF, ANGSTROM } from "./molfile";
-import { ABBREVIATIONS } from "./abbreviations";
+import { abbrevOf } from "./abbreviations";
 import { atomInfo } from "../model/valence";
 import { kekulise } from "../model/kekule";
 import { angleOf } from "../model/geometry";
@@ -83,7 +83,7 @@ export async function expandForExport(doc: Doc, atomIds?: Set<number>): Promise<
   const out = clone(doc);
   const ids = new Set(atomIds ?? out.atoms.map((a) => a.id));
   for (const a of [...out.atoms]) {
-    if (!ids.has(a.id) || !a.label || !ABBREVIATIONS[a.label]) continue;
+    if (!ids.has(a.id) || !a.label || !abbrevOf(a.label)) continue;
     for (const id of await expandAbbreviation(out, a.id)) ids.add(id);
   }
   return { doc: out, atomIds: ids };
@@ -92,9 +92,9 @@ export async function expandForExport(doc: Doc, atomIds?: Set<number>): Promise<
 /** Replace an abbreviation atom by its full structure, laid out by RDKit and pointing away from the bond. */
 export async function expandAbbreviation(doc: Doc, atomId: number): Promise<number[]> {
   const a = doc.atoms.find((x) => x.id === atomId);
-  if (!a?.label || !ABBREVIATIONS[a.label]) return [];
+  if (!a?.label || !abbrevOf(a.label)) return [];
   const m = await rdkit();
-  const block = withMol(m, ABBREVIATIONS[a.label].smiles, (mol) => {
+  const block = withMol(m, abbrevOf(a.label)!.smiles, (mol) => {
     mol.set_new_coords(true);
     return mol.get_molblock(JSON.stringify({ kekulize: true }));
   });
@@ -400,7 +400,7 @@ export async function matchPattern(doc: Doc, smarts: string, atomIds?: Set<numbe
   const ids = new Set(atomIds ?? work.atoms.map((a) => a.id));
   const owner = new Map<number, number>();
   for (const a of [...work.atoms]) {
-    if (!ids.has(a.id) || !a.label || !ABBREVIATIONS[a.label]) continue;
+    if (!ids.has(a.id) || !a.label || !abbrevOf(a.label)) continue;
     for (const id of await expandAbbreviation(work, a.id)) {
       ids.add(id);
       owner.set(id, a.id);

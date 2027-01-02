@@ -16,7 +16,7 @@ import { bounds, Index, clone, emptyDoc, newId } from "./model/doc";
 import { segDist } from "./model/geometry";
 import { allStyles, saveUserStyle, COLUMNS, PRESETS } from "./styles/presets";
 import { SYMBOLS, tablePosition, ELEMENT_NAMES, elementColour } from "./model/elements";
-import { ABBREVIATIONS } from "./chem/abbreviations";
+import { abbrevOf } from "./chem/abbreviations";
 import { POCKET, renderDoc, stubLabelBounds, textBoxBounds, toSVG, labelBoxes } from "./render/svg";
 import { fontFamily } from "./render/text";
 import { svgToPNG, svgToTIFF } from "./io/png";
@@ -332,7 +332,7 @@ function groupFlyout(anchor: HTMLElement) {
         const b = document.createElement("button");
         b.className = "grp" + (ed.tool.kind === "group" && ed.tool.label === l ? " on" : "");
         b.innerHTML = groupHTML(l);
-        b.title = ABBREVIATIONS[l]?.smiles ? `${l} (${ABBREVIATIONS[l].smiles.replace("*", "–")})` : l;
+        b.title = abbrevOf(l)?.smiles ? `${l} (${abbrevOf(l)!.smiles.replace("*", "–")})` : l;
         b.addEventListener("click", () => { lastGroup = l; ed.setTool({ kind: "group", label: l }); close(); });
         row.lastElementChild!.appendChild(b);
       }
@@ -823,7 +823,7 @@ async function structureToName() {
 /** Expand every abbreviation label (OMe, CO2H…) in the selection, or in the drawing, into atoms. */
 async function expandSelected() {
   const ids = ed.hasSelection ? ed.selectedAtomIds() : new Set(ed.doc.atoms.map((a) => a.id));
-  const todo = ed.doc.atoms.filter((a) => ids.has(a.id) && a.label && ABBREVIATIONS[a.label]).map((a) => a.id);
+  const todo = ed.doc.atoms.filter((a) => ids.has(a.id) && a.label && abbrevOf(a.label)).map((a) => a.id);
   if (!todo.length) return toast("No abbreviations (OMe, CO2H, Boc…) to expand");
   const { expandAbbreviation } = await chem();
   ed.history.push(ed.doc);
@@ -1403,13 +1403,13 @@ async function drawScript(text: string) {
 async function show3DSelection() {
   const ids = ed.hasSelection ? ed.selectedAtomIds() : undefined;
   const frags = ed.idx.fragments().filter((f) => !ids || f.some((id) => ids.has(id)));
-  const real = frags.filter((f) => f.some((id) => { const a = ed.idx.atom.get(id)!; return a.el !== "*" || ABBREVIATIONS[a.label ?? ""]; }));
+  const real = frags.filter((f) => f.some((id) => { const a = ed.idx.atom.get(id)!; return a.el !== "*" || abbrevOf(a.label ?? ""); }));
   if (!real.length) return toast("Draw or select a molecule first");
   if (real.length > 1 && !ids) return toast("Select the molecule to show in 3D");
   const set = new Set(real.flat());
-  if ([...set].some((id) => { const a = ed.idx.atom.get(id)!; return a.stub || (a.el === "*" && !ABBREVIATIONS[a.label ?? ""]); })) {
+  if ([...set].some((id) => { const a = ed.idx.atom.get(id)!; return a.stub || (a.el === "*" && !abbrevOf(a.label ?? "")); })) {
     toast("Backbone stubs and text labels are left out of the 3D model", 4000);
-    for (const id of [...set]) { const a = ed.idx.atom.get(id)!; if (a.stub || (a.el === "*" && !ABBREVIATIONS[a.label ?? ""])) set.delete(id); }
+    for (const id of [...set]) { const a = ed.idx.atom.get(id)!; if (a.stub || (a.el === "*" && !abbrevOf(a.label ?? ""))) set.delete(id); }
   }
   try {
     const c = await chem();
@@ -1642,7 +1642,7 @@ function atomPanel(p: HTMLElement, a: Atom) {
   chk.checked = !!a.noCheck;
   chk.addEventListener("change", () => ed.setAtom(a.id, { noCheck: chk.checked || undefined }));
   p.appendChild(row("Don't check", chk));
-  if (a.label && ABBREVIATIONS[a.label]) {
+  if (a.label && abbrevOf(a.label)) {
     const b = document.createElement("button");
     b.textContent = "Expand into atoms";
     b.addEventListener("click", async () => {
@@ -2499,7 +2499,7 @@ function structureCard(p: HTMLElement, frag: number[]) {
 
 /** Turn a drawn molecule into a 3D model in place, with a 2D→3D animation. */
 async function to3D(frag: number[], reorient = false) {
-  const keep = frag.filter((id) => { const a = ed.idx.atom.get(id)!; return !a.stub && (a.el !== "*" || ABBREVIATIONS[a.label ?? ""]); });
+  const keep = frag.filter((id) => { const a = ed.idx.atom.get(id)!; return !a.stub && (a.el !== "*" || abbrevOf(a.label ?? "")); });
   if (keep.length < 2) return toast("Nothing to build in 3D here");
   toast("Building the 3D structure…", 1500);
   try {

@@ -48,7 +48,7 @@ export async function show3D(molfile2d: string, title: string): Promise<void> {
       d.classList.add("wide");
       const host = d.querySelector<HTMLElement>(".viewer3d")!;
       const energy = d.querySelector<HTMLElement>(".energy")!;
-      const setEnergy = (e: number) => (energy.textContent = `MMFF energy ${e.toFixed(1)} kcal/mol.`);
+      const setEnergy = (e: number) => (energy.textContent = Number.isNaN(e) ? "Geometry not relaxed: the force field doesn't cover this molecule." : `MMFF energy ${e.toFixed(1)} kcal/mol.`);
       requestAnimationFrame(() => {
         viewer = $3Dmol.createViewer(host, { backgroundColor: "white", antialias: true });
         load(conf.molfile);

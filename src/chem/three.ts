@@ -22,6 +22,7 @@ async function load(): Promise<OCLModule> {
 export interface Conformer {
   /** V2000 molfile with 3D coordinates and explicit hydrogens. */
   molfile: string;
+  /** MMFF94 energy; NaN when the force field doesn't cover the molecule, which is then left unrelaxed. */
   energy: number;
 }
 
@@ -34,7 +35,12 @@ export async function conformer(molfile2d: string, seed = 42): Promise<Conformer
   const gen = new OCL.ConformerGenerator(seed);
   const c = gen.getOneConformerAsMolecule(mol);
   if (!c) throw new Error("No 3D structure could be built for this molecule.");
-  const ff = new OCL.ForceFieldMMFF94(c, "MMFF94s+");
-  ff.minimise({ maxIts: 4000 });
-  return { molfile: c.toMolfile(), energy: ff.getTotalEnergy() };
+  try {
+    const ff = new OCL.ForceFieldMMFF94(c, "MMFF94s+");
+    ff.minimise({ maxIts: 4000 });
+    return { molfile: c.toMolfile(), energy: ff.getTotalEnergy() };
+  } catch {
+    // the force field has no parameters for metals, boron–nitrogen adducts or PF6−: keep the generated geometry
+    return { molfile: c.toMolfile(), energy: NaN };
+  }
 }

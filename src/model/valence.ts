@@ -2,7 +2,7 @@ import type { Atom, Bond } from "./types";
 import { Index } from "./doc";
 import { ORGANIC_SUBSET, allowedValences, isElement } from "./elements";
 import { isMetal, senseProblem } from "./sense";
-import { ABBREVIATIONS } from "../chem/abbreviations";
+import { abbrevOf } from "../chem/abbreviations";
 
 /** Bond order as counted for valence; H-bonds and dative bonds to the atom don't count. */
 export function valenceContribution(b: Bond, atomId: number): number {
@@ -69,7 +69,7 @@ const fmtCharge = (c: number) => (c === 0 ? "" : `${Math.abs(c) > 1 ? Math.abs(c
 /** Hydrogen count and valence problems for one atom. */
 export function atomInfo(idx: Index, a: Atom): AtomInfo {
   if (a.label) {
-    const ab = ABBREVIATIONS[a.label];
+    const ab = abbrevOf(a.label);
     if (!ab || a.noCheck) return { h: 0, problem: null };
     const n = Math.round(bondSum(idx, a));
     return { h: 0, problem: n > 1 ? `${a.label} is a group with one attachment point, but has ${n} bonds` : null };

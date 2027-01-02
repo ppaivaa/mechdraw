@@ -4,7 +4,7 @@ import { curveGeom, inBonds, norm, type LabelBox } from "./curves";
 import { Index } from "../model/doc";
 import { atomInfo } from "../model/valence";
 import { elementColour } from "../model/elements";
-import { ABBREVIATIONS, reversedLabel } from "../chem/abbreviations";
+import { abbrevOf, reversedLabel } from "../chem/abbreviations";
 import { layoutMarkup, layoutSpans, runsSVG, esc, measure, fontFamily, type Run } from "./text";
 import { shapeSVG } from "./shapes";
 import { conditionBoxes, type ConditionBox } from "./conditions";
@@ -103,7 +103,7 @@ function chargeText(c: number) {
 export function atomSpans(idx: Index, a: Atom): { spans: Span[]; anchor: number; anchorChars: [number, number] } {
   const dir = labelDir(idx, a);
   if (a.label) {
-    const ab = ABBREVIATIONS[a.label];
+    const ab = abbrevOf(a.label);
     const text = dir < 0 && ab ? reversedLabel(a.label) : a.label;
     // reuse markup parsing; the anchor is the first character (or the last when reversed)
     const spans = parseLabelSpans(text);

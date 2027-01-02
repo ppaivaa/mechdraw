@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chemProblems, identify, insertText, kekulise, localiseRings, smilesOf } from "../src/chem/rdkit";
+import { toMolblock } from "../src/chem/molfile";
+import { conformer } from "../src/chem/three";
 import { Index, addAtom, addBond, emptyDoc } from "../src/model/doc";
 import type { Atom, Bond, Doc } from "../src/model/types";
 import { atomInfo, validate } from "../src/model/valence";
@@ -87,6 +89,19 @@ const GOOD = `
   C12C3C4C1C5C2C3C45 C12=CC=CC=C1C=CC=CC2 [13CH4] [N-]=C=O [S-]C#N
   [C-]#N C#N C[N+]#[C-] C1OC1 N1C=CC=CC1
   c1cnc2[nH]cnc2n1 CO[P](O)(O)(O)O`.trim().split(/\s+/);
+
+describe("3D of delocalised and unusual molecules", () => {
+  it("builds a model whatever the ring style, and for metals and adducts", async () => {
+    for (const smiles of ["c1ccccc1", "c1ccc2[nH]ccc2c1", "[cH-]1cccc1", "c1c[nH]c[nH+]1", "CC(=O)[O-]"]) {
+      const d = emptyDoc(); await insertText(d, smiles);
+      const idx = new Index(d);
+      for (const a of d.atoms) if (a.el === "N" && smiles.includes("[nH")) a.hCount = 1;
+      for (const b of d.bonds) if (idx.smallestRing(b, 8)) b.order = 1.5;
+      expect([smiles, (await conformer(toMolblock(d))).molfile.length > 100]).toEqual([smiles, true]);
+    }
+    for (const [atoms, bonds] of [["N B", "0>1"], ["Zn2+ O O", "0-1 0-2"], ["P- F F F F F F", "0-1 0-2 0-3 0-4 0-5 0-6"]]) expect([atoms, (await conformer(toMolblock(draw(atoms, bonds)))).molfile.length > 100]).toEqual([atoms, true]);
+  }, 30000);
+});
 
 describe("species that do exist", () => {
   it("accepts intermediates, ions and unusual rings", async () => {

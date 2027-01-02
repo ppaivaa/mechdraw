@@ -1,6 +1,7 @@
 // What Check drawing reports besides errors: the molecule can exist, but the drawing can be misread.
 import type { Atom, Bond } from "./types";
 import type { Index } from "./doc";
+import { condensed, turnedRound } from "../chem/condensed";
 import { isElement } from "./elements";
 import { isMetal, wedgeOnFlat } from "./sense";
 
@@ -64,7 +65,7 @@ export function drawingNotes(idx: Index, only?: Set<number>): Note[] {
   const out: Note[] = [], atoms = idx.doc.atoms.filter((a) => !only || only.has(a.id));
   for (const a of atoms) {
     if (a.el === "*" && a.label && !a.stub && idx.adj.get(a.id)?.length && LIKE_FORMULA.test(a.label) && a.label.match(/[A-Z][a-z]?/g)!.every(isElement))
-      out.push({ atoms: [a.id], message: `“${a.label}” is not a group mechdraw knows, so it counts as text: the formula and mass leave it out.` });
+      out.push({ atoms: [a.id], message: condensed(a.label) || turnedRound(a.label) ? `“${a.label}” is still plain text. Type it again to make it a real group.` : `“${a.label}” is not a group mechdraw knows, so it counts as text: the formula and mass leave it out.` });
     if (skip(a) || a.label) continue;
     const flat = wedgeOnFlat(idx, a);
     if (flat) out.push({ atoms: [a.id], message: flat });
