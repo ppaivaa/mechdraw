@@ -11,10 +11,30 @@ export function anchorPoint(idx: Index, a: Anchor): Pt | null {
     const t = idx.atom.get(a.id);
     return t ? { x: t.x, y: t.y } : null;
   }
-  const b = idx.bond.get(a.id);
+  const b = a.kind === "gap" ? a : idx.bond.get(a.id);
   if (!b) return null;
   const A = idx.atom.get(b.a), B = idx.atom.get(b.b);
   return A && B ? { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 } : null;
+}
+
+/**
+ * The bond about to form near p for electrons that leave `from`: the middle between one of its atoms
+ * and another atom that is not bonded to it.
+ */
+export function gapNear(idx: Index, from: Anchor, p: Pt, max = 0.4): Anchor | null {
+  const b = from.kind === "bond" ? idx.bond.get(from.id) : undefined;
+  const own = from.kind === "atom" ? [from.id] : b ? [b.a, b.b] : [];
+  let best: Anchor | null = null, d = max;
+  for (const s of own) {
+    const S = idx.atom.get(s);
+    if (!S) continue;
+    for (const c of idx.doc.atoms) {
+      if (own.includes(c.id) || Math.hypot(c.x - S.x, c.y - S.y) > 7 || idx.neighbors(s).some((n) => n.id === c.id)) continue;
+      const x = Math.hypot((S.x + c.x) / 2 - p.x, (S.y + c.y) / 2 - p.y);
+      if (x < d) { d = x; best = { kind: "gap", a: s, b: c.id }; }
+    }
+  }
+  return best;
 }
 
 export interface CurveGeom {

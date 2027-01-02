@@ -1,5 +1,5 @@
 import type { Arc, Arrow, Atom, Bond, CurvedArrow, Doc, Highlight, RingFill, RingMark, StyleSpec, TextBox } from "../model/types";
-import { arcBranches, arrowBranches, branchStroke, type Branch } from "./branches";
+import { arcBranches, arrowBranches, branchStroke, forkPaths, type Branch } from "./branches";
 import { curveGeom, inBonds, norm, type LabelBox } from "./curves";
 import { Index } from "../model/doc";
 import { atomInfo } from "../model/valence";
@@ -9,6 +9,9 @@ import { layoutMarkup, layoutSpans, runsSVG, esc, measure, fontFamily, type Run 
 import { shapeSVG } from "./shapes";
 import { conditionBoxes, type ConditionBox } from "./conditions";
 import { pictureData, pictureLive } from "../model/pictures";
+import { arcCaption, reversible } from "./arctext";
+import { drawProfile } from "./profile";
+import { outlineOf, smoothLoop } from "./pocket";
 import { modelSVG } from "./model3d";
 import { parseMarkup, type Span } from "../chem/labels";
 
@@ -552,6 +555,30 @@ function drawPicture(c: Ctx, a: Arrow) {
   else c.parts.push(`<image ${box} href="${href}" preserveAspectRatio="none"${a.opacity !== undefined && a.opacity < 1 ? ` opacity="${fmt(a.opacity)}"` : ""}/>`);
 }
 
+export const POCKET = { line: "#8A97A6", fill: "#F1F5FA" };
+
+/** The outline of an active site, behind the structures in it. */
+function drawPocket(c: Ctx, a: Arrow) {
+  const pts = outlineOf(a), { L } = c, P = (p: { x: number; y: number }) => `${fmt(p.x * L)} ${fmt(p.y * L)}`;
+  if (pts.length < 3) return;
+  const w = c.st.lineWidth * 2 * (a.s ?? 1) * (a.w ?? 1), loop = smoothLoop(pts);
+  grow(c.bbox, a.x1 * L, a.y1 * L, w); grow(c.bbox, a.x2 * L, a.y2 * L, w);
+  c.parts.push(`<path d="M${P(loop.start)} ${loop.segs.map((s) => `C${s.map(P).join(" ")}`).join(" ")} Z" fill="${a.fill ?? POCKET.fill}" stroke="${a.color ?? POCKET.line}" stroke-width="${fmt(w)}" stroke-linejoin="round"${a.dash ? ` stroke-dasharray="${fmt(w * 4)} ${fmt(w * 2.6)}"` : ""}/>`);
+}
+
+/** An energy diagram: bars, connectors, axis and the names of the states. */
+function drawEnergies(c: Ctx, a: Arrow) {
+  const d = drawProfile(c.doc, a), P = (p: { x: number; y: number }) => `${fmt(p.x)} ${fmt(p.y)}`;
+  for (const ln of d.lines) {
+    const q = ln.pts;
+    c.parts.push(`<path d="M${P(q[0])} ${ln.curve ? `C${q.slice(1).map(P).join(" ")}` : `L${q.slice(1).map(P).join(" ")}`}" stroke="${ln.color}" stroke-width="${fmt(ln.w)}" fill="none"${ln.dash ? ` stroke-dasharray="${fmt(ln.w * 3.5)} ${fmt(ln.w * 2.5)}"` : ""}/>`);
+    const e = q[q.length - 1], f = q[q.length - 2];
+    if (ln.head) c.parts.push(curveHead(e.x, e.y - c.st.arrowHead * 0.3, e.x - f.x, e.y - f.y, c.st.arrowHead * (a.s ?? 1), ln.color, false));
+    for (const p of q) grow(c.bbox, p.x, p.y, ln.w);
+  }
+  for (const t of d.texts) drawText(c, t);
+}
+
 /** The conditions beside an arrow, in points: for drawing, clicking and other file formats. */
 export const arrowConditions = (doc: Doc, a: Arrow): ConditionBox[] => conditionBoxes(doc.style, a);
 
@@ -610,6 +637,8 @@ function drawArrow(c: Ctx, a: Arrow) {
     const x1 = a.x1 * L, y1 = a.y1 * L, x2 = a.x2 * L, y2 = a.y2 * L;
     grow(c.bbox, Math.min(x1, x2), Math.min(y1, y2), sw);
     grow(c.bbox, Math.max(x1, x2), Math.max(y1, y2), sw);
+    if (a.shape === "pocket") return; // drawn behind everything
+    if (a.shape === "profile") { c.parts.push(`<g data-arrow="${a.id}">`); drawEnergies(c, a); c.parts.push(`</g>`); return; }
     if (a.shape === "ts") grow(c.bbox, Math.max(x1, x2) + Math.abs(y2 - y1) * 0.3, Math.min(y1, y2), 0);
     c.parts.push(`<g data-arrow="${a.id}">${shapeSVG(a.shape ?? "rect", x1, y1, x2, y2, col, sw, fontFamily(st.font), undefined, a.text)}</g>`);
     return;
@@ -652,6 +681,15 @@ function drawArrow(c: Ctx, a: Arrow) {
   }
   if (a.kind === "line") {
     c.parts.push(line(c, x1, y1, x2, y2, w, col, a.id, a.dash ? ` stroke-dasharray="${fmt(w * 6)} ${fmt(w * 4)}"` : ""));
+    return;
+  }
+  if (a.kind === "fork") {
+    const P = (p: { x: number; y: number }, back = 0) => `${fmt(p.x * L - ux * back)} ${fmt(p.y * L - uy * back)}`, back = hs === "open" ? 0 : hl * 0.7;
+    for (const g of forkPaths(a)) {
+      grow(c.bbox, g.p3.x * L, g.p3.y * L, hl);
+      c.parts.push(`<path d="M${P(g.p0)} L${P(g.split)} C${P(g.c1)} ${P(g.c2)} ${P(g.p3, back)}" stroke="${col}" stroke-width="${fmt(w)}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dash}/>`);
+      c.parts.push(head(g.p3.x * L, g.p3.y * L, ux, uy, 0, hs));
+    }
     return;
   }
   if (a.kind === "bent") {
@@ -739,12 +777,26 @@ function drawArc(c: Ctx, a: Arc) {
   const span = norm(a.a1 - a.a0);
   const r = a.r * L;
   const hl = w * 3.2, hw = w * 1.7;
+  const caption = arcCaption(c.doc, a);
+  if (a.eq) {
+    // two opposite half-headed lines; the outer one goes the arc's way
+    const q = reversible(w);
+    for (const outer of [true, false]) {
+      const R = r + (outer ? q.off : -q.off), cut = !outer && a.eq === "unequal" ? span * q.short : 0;
+      const t0 = a.a0 + cut, t1 = a.a0 + span - cut, back = outer === !!a.rev, h = (q.w * 4.6) / R;
+      const P = (t: number, d = 0) => `${fmt(a.x * L + (R + d) * Math.cos(t))} ${fmt(a.y * L + (R + d) * Math.sin(t))}`;
+      const s0 = back ? t0 + h * 0.5 : t0, s1 = back ? t1 : t1 - h * 0.5;
+      c.parts.push(`<path d="M${P(s0)} A${fmt(R)} ${fmt(R)} 0 ${s1 - s0 > Math.PI ? 1 : 0} 1 ${P(s1)}" stroke="${col}" stroke-width="${fmt(q.w)}" fill="none"/>`);
+      const tip = back ? t0 : t1, dir = back ? 1 : -1, o = outer ? 1 : -1;
+      c.parts.push(`<path d="M${P(tip, -o * q.w / 2)} L${P(tip + dir * h * 1.1, o * q.w * 2.3)} L${P(tip + dir * h * 0.8, -o * q.w / 2)} Z" fill="${col}"/>`);
+    }
+  }
   // shorten the arc under the head
   const headAng = a.head !== false ? hl / r : 0;
   const s = a.a0 + (a.rev ? headAng * 0.75 : 0), e = a.a0 + span - (a.rev ? 0 : headAng * 0.75);
   const pt = (t: number) => `${fmt(a.x * L + r * Math.cos(t))} ${fmt(a.y * L + r * Math.sin(t))}`;
-  c.parts.push(`<path d="M${pt(s)} A${fmt(r)} ${fmt(r)} 0 ${span - headAng > Math.PI ? 1 : 0} 1 ${pt(e)}" stroke="${col}" stroke-width="${fmt(w)}" fill="none" stroke-linecap="round"/>`);
-  if (a.head !== false) {
+  if (!a.eq) c.parts.push(`<path d="M${pt(s)} A${fmt(r)} ${fmt(r)} 0 ${span - headAng > Math.PI ? 1 : 0} 1 ${pt(e)}" stroke="${col}" stroke-width="${fmt(w)}" fill="none" stroke-linecap="round"/>`);
+  if (a.head !== false && !a.eq) {
     const tip = a.rev ? a.a0 : a.a0 + span;
     const tx = a.x * L + r * Math.cos(tip), ty = a.y * L + r * Math.sin(tip);
     // direction of travel at the tip, bent slightly to follow the circle
@@ -759,6 +811,7 @@ function drawArc(c: Ctx, a: Arc) {
     const t = a.a0 + (span * i) / 8;
     grow(c.bbox, a.x * L + r * Math.cos(t), a.y * L + r * Math.sin(t), w + hw);
   }
+  if (caption) drawText(c, caption);
 }
 
 /** Halo behind highlighted atoms and bonds: one group with the opacity, so overlaps don't darken. */
@@ -870,10 +923,10 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
       if (b) (c.marked ??= new Set()).add(b.id);
     }
   }
-  const pictures = doc.arrows.filter((a) => a.shape === "image");
+  const pictures = doc.arrows.filter((a) => a.shape === "image" || a.shape === "pocket");
   if (pictures.length) {
     c.parts.push(`<g class="pictures">`);
-    for (const a of pictures) drawPicture(c, a);
+    for (const a of pictures) (a.shape === "pocket" ? drawPocket : drawPicture)(c, a);
     c.parts.push(`</g>`);
   }
   c.parts.push(`<g class="highlights">`);
@@ -882,7 +935,9 @@ export function renderDoc(doc: Doc, idx = new Index(doc), morph?: Map<number, nu
   c.parts.push(`</g><g class="fills">`);
   for (const f of doc.fills ?? []) if (!f.atoms.some((id) => hidden.has(id))) drawFill(c, f);
   c.parts.push(`</g><g class="arcs">`);
-  for (const a of doc.arcs ?? []) drawArc(c, a);
+  for (const a of doc.arcs ?? []) if (a.textAt !== "on") drawArc(c, a);
+  // tags cover the circles they sit on
+  for (const a of doc.arcs ?? []) if (a.textAt === "on") drawArc(c, a);
   c.parts.push(`</g><g class="bonds">`);
   for (const b of doc.bonds) if (!hidden.has(b.a) || !hidden.has(b.b)) drawBond(c, b);
   for (const r of doc.rings ?? []) if (!r.atoms.some((id) => hidden.has(id))) drawRingMark(c, r);

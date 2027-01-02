@@ -29,7 +29,9 @@ export function conditionBoxes(st: StyleSpec, a: Arrow): ConditionBox[] {
   // the normal that points up the page, or right for a steep arrow
   let n = { x: t.y, y: -t.x };
   if (steep ? n.x < 0 : n.y > 0) n = { x: -n.x, y: -n.y };
-  const mx = (a.x1 + a.x2) / 2, my = (a.y1 + a.y2) / 2;
+  // on a forked arrow they name the two ways, so they sit over the branches
+  const fork = a.kind === "fork" ? Math.abs(a.bend ?? 0.25) * len : 0, along = fork ? 0.78 : 0.5;
+  const mx = a.x1 + (a.x2 - a.x1) * along, my = a.y1 + (a.y2 - a.y1) * along;
   // the corner of a bent arrow counts as the arrow
   const bent = a.kind === "bent" ? (a.bend ?? 0.45) * len : 0, corner = { x: -t.y * bent, y: t.x * bent };
   const { hl } = branchStroke(st, a);
@@ -42,7 +44,7 @@ export function conditionBoxes(st: StyleSpec, a: Arrow): ConditionBox[] {
     const laid = text.split("\n").map((ln) => layoutMarkup(ln, size, st.font, false));
     const w = Math.max(...laid.map((l) => l.width)), h = lh * laid.length;
     // clear of the head, of the bend and of a side branch on the same face
-    const reach = Math.max(0, corner.x * N.x + corner.y * N.y, ...branches.filter((b) => b.n.x * N.x + b.n.y * N.y > 0.5).map((b) => (b.far.x - b.on.x) * N.x + (b.far.y - b.on.y) * N.y));
+    const reach = Math.max(fork, corner.x * N.x + corner.y * N.y, ...branches.filter((b) => b.n.x * N.x + b.n.y * N.y > 0.5).map((b) => (b.far.x - b.on.x) * N.x + (b.far.y - b.on.y) * N.y));
     const gap = reach * L + hl * 0.36 * (a.kind === "equilibrium" || a.kind === "unequal" ? 2 : 1) + size * 0.25;
     const k = gap + (Math.abs(N.x) * w) / 2 + (Math.abs(N.y) * h) / 2;
     const cx = mx * L + N.x * k, cy = my * L + N.y * k;

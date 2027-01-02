@@ -4,7 +4,10 @@ import "./style.css";
 import { Editor, isTyping, type Hit, type Tool } from "./editor/editor";
 import { colourPick, panelEdge, panelHidden, shared, sliderize } from "./ui/panel";
 import { showMenu, closeMenu, toast, dialog, swatches, esc, type MenuItem } from "./editor/menu";
-import type { Anchor, Arc, Atom, Bond, Doc, StyleSpec, TextBox } from "./model/types";
+import { TAG_FILL } from "./render/arctext";
+import { atomsInside, pocketOutline, setOutline } from "./render/pocket";
+import { parseProfile, profileSize, profileText } from "./render/profile";
+import type { Anchor, Arc, Atom, Bond, Doc, Profile, StyleSpec, TextBox } from "./model/types";
 import { HALO_COLOURS } from "./model/types";
 import { PATTERNS } from "./chem/patterns";
 import { bounds, Index, clone, emptyDoc, newId } from "./model/doc";
@@ -12,7 +15,7 @@ import { segDist } from "./model/geometry";
 import { allStyles, saveUserStyle, COLUMNS, PRESETS } from "./styles/presets";
 import { SYMBOLS, tablePosition, ELEMENT_NAMES, elementColour } from "./model/elements";
 import { ABBREVIATIONS } from "./chem/abbreviations";
-import { renderDoc, stubLabelBounds, textBoxBounds, toSVG, labelBoxes } from "./render/svg";
+import { POCKET, renderDoc, stubLabelBounds, textBoxBounds, toSVG, labelBoxes } from "./render/svg";
 import { fontFamily } from "./render/text";
 import { svgToPNG, svgToTIFF } from "./io/png";
 import { svgToPDF } from "./io/pdf";
@@ -80,6 +83,10 @@ const ICON = {
   retro: `<path d="M3 10h15M3 14h15M15 6.5l5.5 5.5-5.5 5.5"/>`,
   noreact: `<path d="M3 12h16"/><path d="M21 12l-5-3v6z" fill="currentColor"/><path d="M9 9l5 6M14 9l-5 6"/>`,
   unequal: `<path d="M3 9.5h16l-4-3M17 14.5H8l4 3"/>`,
+  fork: `<path d="M2.5 12h6c4 0 4-6 8.500-6M8.500 12c4 0 4 6 8.500 6"/><path d="M21 6l-4.500-2.300v4.600zM21 18l-4.500-2.300v4.600z" fill="currentColor"/>`,
+  pocket: `<path d="M6 5c4-3 6 0 9-.5s6 2 5 6-1 8-5 8.500-4-1.500-7 0-5.500-2-5-6.500S3.500 7 6 5z" fill="currentColor" fill-opacity=".12"/><path d="M9 12.500l3-2 3 2"/>`,
+  profile: `<path d="M3 15.500h3.500M9 6h3.500M15 18.500H21M6.500 15.500L9 6M12.500 6L15 18.500"/>`,
+  twin: `<circle cx="7.200" cy="12" r="4.700"/><circle cx="16.800" cy="12" r="4.700"/><circle cx="12" cy="12" r="1.600" fill="currentColor"/>`,
   bent: `<path d="M4 6l8 11 6-8"/><path d="M20 5.5l-.5 5.5-4.5-2.8z" fill="currentColor"/>`,
   dipole: `<path d="M5 12h14M5 8.5v7"/><path d="M21 12l-5-3v6z" fill="currentColor"/>`,
   halfhead: `<path d="M3 12h16"/><path d="M21 12l-6-3.5v3.5z" fill="currentColor"/>`,
@@ -148,6 +155,7 @@ const ARROW_TOOLS = [
   T({ kind: "arrow", type: "noreaction" }, ICON.noreact, "No reaction", "Drag to draw."),
   T({ kind: "arrow", type: "unequal" }, ICON.unequal, "Unequal equilibrium", "Drag to draw."),
   T({ kind: "arrow", type: "bent" }, ICON.bent, "Bent", "Drag from start to end; set the bend in the side panel."),
+  T({ kind: "arrow", type: "fork" }, ICON.fork, "Two paths", "One species that reacts in two ways. Name them in the side panel."),
   T({ kind: "arrow", type: "line" }, ICON.line, "Line", "Dashed by default; for stage dividers."),
 ];
 const FLOW_ARROWS = [
@@ -465,6 +473,9 @@ function renderTools() {
   section("Mechanism");
   tools(MECH_TOOLS);
   add(ICON.cycle, "Catalytic cycle", "Arcs around a circle; places selected molecules on it", false, () => void cycleDialog());
+  add(ICON.twin, "Linked cycles", "Two cycles that touch, with a tag such as SET or HAT between them", false, () => void twinDialog());
+  add(ICON.pocket, "Active-site pocket", "An outline moulded around the selected substrate and residues", false, () => addPocket());
+  add(ICON.profile, "Energy profile", "Type the states and their ΔG values, and the diagram draws itself", false, () => void profileDialog());
   add(ICON.next, "Draw next step", "Follow the curved arrows on the selected species and draw what they give", false, () => void drawNextStep(), false, `${MOD}↩`);
   section("Biochemistry");
   add(ICON.aa, "Amino acids", "Add one (side chain, residue, free, zwitterion) or build a peptide", false, (b) => void aminoPicker(b)).id = "aa-tool";
@@ -571,6 +582,9 @@ function renderTopbar() {
     { label: "Mechanism from script…", key: SHIFT_MOD + "M", action: () => mechanismDialog() },
     { label: "Copy prompt for a chat assistant", action: copyPrompt },
     { label: "Catalytic cycle…", action: () => void cycleDialog() },
+    { label: "Linked cycles…", action: () => void twinDialog() },
+    { label: "Active-site pocket", action: () => addPocket() },
+    { label: "Energy profile…", action: () => void profileDialog() },
   ]);
   menu("Structure", () => [
     { label: "Check", key: MOD + "K", action: checkStructure },
@@ -1084,6 +1098,7 @@ function numberCompounds() {
 /** Select an arrow and put the cursor in its conditions. */
 function editConditions(id: number) {
   const a = ed.doc.arrows.find((x) => x.id === id);
+  if (a?.shape === "profile") return void profileDialog(id);
   if (!a || a.kind === "shape") return;
   ed.clearSelection(false);
   ed.sel.arrows.add(id);
@@ -1612,7 +1627,7 @@ function atomPanel(p: HTMLElement, a: Atom) {
   p.appendChild(h3("Atom"));
   p.appendChild(row("Label", input(a.label ?? labelText(a), (v) => ed.applyLabel(a.id, v), "C, N, OH, CO2Me, Ser_nuc")));
   const styled = !!a.label || a.el !== "C";
-  if (styled) { p.appendChild(h3("Label text")); labelStyleRows(p, a); p.appendChild(h3("Chemistry")); }
+  if (styled) { p.appendChild(h3("Label text")); labelStyleRows(p, a); p.appendChild(h3("Charge and hydrogens")); }
   p.appendChild(row("Charge", seg<number>([[-2, "2−"], [-1, "−"], [0, "0"], [1, "+"], [2, "2+"]], a.charge ?? 0, (v) => ed.setAtom(a.id, { charge: v || undefined }))));
   p.appendChild(row("Hydrogens", seg<number>([[-1, "auto"], [0, "0"], [1, "1"], [2, "2"], [3, "3"]], a.hCount ?? -1, (v) => ed.setAtom(a.id, { hCount: v < 0 ? undefined : v }))));
   p.appendChild(row("Lone pairs", seg<number>([[0, "0"], [1, "1"], [2, "2"], [3, "3"]], a.lonePairs ?? 0, (v) => ed.setAtom(a.id, { lonePairs: v || undefined }))));
@@ -1653,6 +1668,7 @@ function bondPanel(p: HTMLElement, b: Bond) {
   if (b.order === 2 || b.order === 1.5) p.appendChild(row("2nd line", seg<string>([["auto", "auto"], ["left", "left"], ["center", "centre"], ["right", "right"]], b.dbl ?? "auto", (v) => ed.setBond(b.id, { dbl: v as Bond["dbl"] }))));
   const flip = document.createElement("button");
   flip.textContent = "Flip direction";
+  flip.className = "small-btn";
   flip.addEventListener("click", () => ed.setBond(b.id, { a: b.b, b: b.a }));
   p.appendChild(row("", flip));
   p.appendChild(row("Colour", colourPick(b.color ?? "#000000", (c) => ed.setBond(b.id, { color: c }))));
@@ -1832,6 +1848,146 @@ function conditionRows(p: HTMLElement, a: Arrow) {
   p.appendChild(row("", swap));
 }
 
+/** The words on an arc, shown while typing. */
+function arcTextRows(p: HTMLElement, a: Arc) {
+  const t = Object.assign(document.createElement("input"), { value: (a.text ?? "").replace(/\n/g, " / "), placeholder: a.textAt === "on" ? "SET, HAT" : "Name of the step", title: "_x and ^x for subscripts and superscripts, **bold**, *italic*, / for a new line" });
+  t.dataset.arcText = "1";
+  let started = false;
+  t.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") t.blur(); });
+  t.addEventListener("focus", () => (started = false));
+  t.addEventListener("input", () => {
+    const x = ed.doc.arcs.find((y) => y.id === a.id);
+    if (!x) return;
+    if (!started) { ed.history.push(ed.doc); started = true; ed.dirty = true; renderTopbar(); updateTitle(); }
+    if (t.value.trim()) x.text = t.value.replace(/ \/ /g, "\n"); else delete x.text;
+    ed.render();
+    clearTimeout(autosaveTimer);
+    autosaveTimer = window.setTimeout(autosave, 400);
+  });
+  t.addEventListener("change", () => ed.onChange("sel"));
+  p.appendChild(row("Text", t));
+  if (!a.text) return;
+  const arc = () => ed.doc.arcs.find((y) => y.id === a.id)!;
+  p.appendChild(row("Placed", seg<string>([["out", "outside"], ["in", "inside"], ["on", "tag", "A tag on the line, for SET or HAT"]], a.textAt ?? "out", (v) => ed.change(() => { if (v === "out") delete arc().textAt; else arc().textAt = v as Arc["textAt"]; }))));
+  if (a.textAt === "on") p.appendChild(row("Tag colour", colourPick(a.textFill ?? TAG_FILL, (c) => ed.change(() => (arc().textFill = c ?? "#FFFFFF")), HALO_COLOURS)));
+  p.appendChild(row("Text size (pt)", numField(a.ts ?? ed.doc.style.captionSize, 4, 36, 0.5, (v) => ed.change(() => (arc().ts = v)))));
+}
+
+/** Select an arc and put the cursor in its text. */
+function editArcText(id: number) {
+  ed.clearSelection(false);
+  ed.sel.arcs.add(id);
+  ed.render();
+  ed.onChange("sel");
+  $("#panel").querySelector<HTMLInputElement>("[data-arc-text]")?.focus();
+}
+
+// ---------------------------------------------------------------- pocket, energy profile, linked cycles
+
+const POCKET_FILLS = ["#F1F5FA", "#FFFFFF", "#E8F3EC", "#FDF1E3", "#FBEAEA", "#F1EBF8", "#E3EEF9"];
+
+/** Mould a pocket around these atoms. */
+function fitPocket(a: Arrow, ids: Iterable<number>, margin = 0.9) {
+  const L = ed.doc.style.bondLength, boxes = new Map([...labelBoxes(ed.doc, ed.idx)].map(([id, b]) => [id, { ...b, x0: b.x0 / L, x1: b.x1 / L, y0: b.y0 / L, y1: b.y1 / L }]));
+  const pts = pocketOutline(ed.idx, ids, margin, boxes);
+  if (pts.length) setOutline(a, pts);
+}
+
+function addPocket() {
+  const ids = ed.selectedAtomIds();
+  if (!ids.size) return toast("Select the substrate and the residues first, then add the pocket", 4500);
+  let id = 0;
+  ed.change((d) => { id = newId(d); const a: Arrow = { id, x1: 0, y1: 0, x2: 1, y2: 1, kind: "shape", shape: "pocket" }; fitPocket(a, ids); d.arrows.push(a); });
+  ed.setTool({ kind: "select" });
+  ed.clearSelection(false);
+  ed.sel.arrows.add(id);
+  ed.render();
+  ed.onChange("sel");
+}
+
+const PROFILE_EXAMPLE = "ES 0.0\nTS1‡ 16.2\nINT 4.8\nTS2‡ 12.1\nEP -6.3";
+
+/** Type states and energies; the diagram beside them follows. */
+async function profileDialog(id?: number) {
+  const old = id === undefined ? undefined : ed.doc.arrows.find((a) => a.id === id)?.profile;
+  const read = (d: HTMLElement) => {
+    const q = <T extends HTMLElement>(s: string) => d.querySelector<T>(s)!;
+    const { paths, problems } = parseProfile(q<HTMLTextAreaElement>("textarea").value), axis = q<HTMLInputElement>("[name=axis]").value.trim();
+    paths.forEach((x, i) => { const c = old?.paths[i]?.color; if (c) x.color = c; });
+    return { profile: { paths, ...(axis ? { axis } : {}), ...(q<HTMLSelectElement>("[name=lines]").value === "smooth" ? { smooth: true } : {}) } as Profile, problems };
+  };
+  let made: Profile | null = null;
+  const res = await dialog(
+    `<h2>Energy profile</h2>
+     <div class="profile-edit"><div>
+       <textarea rows="11" spellcheck="false">${esc(old ? profileText(old) : PROFILE_EXAMPLE)}</textarea>
+       <p class="hint">One state on each line: its name, then its energy. To compare paths, leave an empty line between them; a line without a number names the path. Use - for a state one of them lacks.</p>
+       <label>Axis<input name="axis" value="${esc(old ? old.axis ?? "" : "ΔG (kcal/mol)")}"></label>
+       <label>Lines<select name="lines"><option value="bars">Bars</option><option value="smooth"${old?.smooth ? " selected" : ""}>Smooth curve</option></select></label>
+     </div><div class="profile-view"></div></div>
+     <div class="actions"><button value="">Cancel</button><button value="ok" class="primary">${old ? "Apply" : "Insert"}</button></div>`,
+    (d) => {
+      const show = () => {
+        const { profile, problems } = read(d), view = d.querySelector(".profile-view")!;
+        d.querySelector<HTMLButtonElement>("button.primary")!.disabled = !profile.paths.length || problems.length > 0;
+        if (problems.length || !profile.paths.length) { view.textContent = problems[0] ?? "Type a state and its energy, such as TS1 16.2"; return; }
+        const s = profileSize(profile);
+        view.innerHTML = toSVG({ ...emptyDoc(ed.doc.style), arrows: [{ id: 1, x1: 0, y1: 0, x2: s.w, y2: s.h, kind: "shape", shape: "profile", profile }] }, 8).replace(/^<\?xml[^>]*>/, "");
+      };
+      d.querySelectorAll("textarea,input,select").forEach((e) => { e.addEventListener("input", show); e.addEventListener("keydown", (k) => k.stopPropagation()); });
+      d.addEventListener("close", () => (made = read(d).profile));
+      show();
+    },
+  );
+  if (res !== "ok" || !made) return;
+  const profile = made as Profile, b = svg.getBoundingClientRect(), c = ed.toDoc({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }), s = profileSize(profile);
+  let nid = id ?? 0;
+  ed.change((d) => {
+    const a = d.arrows.find((x) => x.id === id);
+    if (a) { const grow = profileSize(profile).w / profileSize(a.profile ?? profile).w; a.x2 = a.x1 + (a.x2 - a.x1) * grow; a.profile = profile; return; }
+    nid = newId(d);
+    d.arrows.push({ id: nid, kind: "shape", shape: "profile", profile, x1: c.x - s.w / 2, y1: c.y - s.h / 2, x2: c.x + s.w / 2, y2: c.y + s.h / 2 });
+  });
+  ed.setTool({ kind: "select" });
+  ed.clearSelection(false);
+  ed.sel.arrows.add(nid);
+  ed.render();
+  ed.onChange("sel");
+}
+
+async function twinDialog() {
+  let v = { left: 3, right: 3, tag: "SET", light: true };
+  const res = await dialog(
+    `<h2>Linked cycles</h2>
+     <p style="margin-top:0;color:var(--muted)">Two cycles that touch where one hands an electron, a hydrogen or energy to the other. Every step gets a space to click and draw in.</p>
+     <div class="grid">
+       <label>Steps, left cycle<input type="number" name="left" min="2" max="8" value="3"></label>
+       <label>Steps, right cycle<input type="number" name="right" min="2" max="8" value="3"></label>
+       <label>Tag between them<input name="tag" value="SET" list="twin-tags"><datalist id="twin-tags"><option>SET<option>HAT<option>EnT<option>PCET</datalist></label>
+       <label>Light (hν) at the left cycle<input type="checkbox" name="light" checked></label>
+     </div>
+     <div class="actions"><button value="">Cancel</button><button value="ok" class="primary">Create</button></div>`,
+    (d) => d.addEventListener("close", () => {
+      const q = (k: string) => d.querySelector<HTMLInputElement>(`[name=${k}]`)!, n = (k: string) => Math.min(8, Math.max(2, parseInt(q(k).value, 10) || 3));
+      v = { left: n("left"), right: n("right"), tag: q("tag").value.trim(), light: q("light").checked };
+    }),
+  );
+  if (res !== "ok") return;
+  const { twinCycles } = await import("./mechanism/twin");
+  const t = twinCycles(v.left, v.right, v.tag), b = svg.getBoundingClientRect(), c = ed.toDoc({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }), dx = c.x - t.r[0], dy = c.y;
+  ed.change((d) => {
+    for (const a of t.arcs) d.arcs.push({ ...a, x: a.x + dx, y: a.y + dy, id: newId(d), color: "#808080" });
+    if (v.light) {
+      // beside the middle of the arc furthest from the other cycle, outside the circle
+      const own = t.arcs.filter((a) => a.x === 0), far = own.reduce((p, q) => (Math.cos((q.a0 + q.a1) / 2) < Math.cos((p.a0 + p.a1) / 2) - 1e-6 ? q : p)), m = (far.a0 + far.a1) / 2;
+      const x = dx + (t.r[0] + 2) * Math.cos(m), y = dy + (t.r[0] + 1.6) * Math.sin(m);
+      d.arrows.push({ id: newId(d), kind: "shape", shape: "sym-hv", x1: x - 2.2, y1: y - 0.6, x2: x + 0.3, y2: y + 0.6, color: "#C77700" });
+    }
+  });
+  ed.setTool({ kind: "select" });
+  ed.fitView();
+}
+
 function picturePanel(p: HTMLElement, pics: Arrow[]) {
   const first = pics[0];
   p.appendChild(row("Width (cm)", numField((Math.abs(first.x2 - first.x1) * ed.doc.style.bondLength) / 72 * 2.54, 0.5, 20, 0.1, (v) => ed.change(() => pics.forEach((a) => {
@@ -1884,7 +2040,7 @@ function compoundRows(p: HTMLElement, t: TextBox) {
 
 const ARROW_KINDS: [Arrow["kind"], string][] = [
   ["reaction", "Forward"], ["equilibrium", "Equilibrium"], ["unequal", "Unequal equilibrium"], ["resonance", "Resonance"], ["retro", "Retrosynthesis"],
-  ["noreaction", "No reaction"], ["bent", "Bent"], ["dipole", "Dipole"], ["half", "Half head"], ["line", "Line"],
+  ["noreaction", "No reaction"], ["bent", "Bent"], ["fork", "Two paths"], ["dipole", "Dipole"], ["half", "Half head"], ["line", "Line"],
 ];
 
 function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
@@ -1894,11 +2050,12 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
   const curves = arrows.filter((a): a is import("./model/types").CurvedArrow => "head" in a && "from" in a);
   const arcs = arrows.filter((a): a is Arc => "a0" in a);
   const onlyShapes = shapes.length === arrows.length;
-  const title = onlyShapes ? (shapes.length > 1 ? `Shapes (${shapes.length})` : SHAPE.get(shapes[0].shape ?? "")?.name ?? "Shape") : arrows.length > 1 ? `Arrows (${arrows.length})` : "Arrow";
+  const title = onlyShapes ? (shapes.length > 1 ? `Shapes (${shapes.length})` : ({ pocket: "Active-site pocket", profile: "Energy profile" } as Record<string, string>)[shapes[0].shape ?? ""] ?? SHAPE.get(shapes[0].shape ?? "")?.name ?? "Shape") : arrows.length > 1 ? `Arrows (${arrows.length})` : "Arrow";
   p.appendChild(h3(title));
   const first = arrows[0];
   const set = (fn: () => void) => ed.change(fn);
   if (arrows.length === 1 && straight.length === 1) conditionRows(p, straight[0]);
+  if (arrows.length === 1 && arcs.length === 1) arcTextRows(p, arcs[0]);
   const pics = shapes.filter((a) => a.shape === "image");
   if (pics.length && pics.length === arrows.length) return picturePanel(p, pics);
   if (straight.length && straight.length === arrows.length) {
@@ -1908,7 +2065,30 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     kind.addEventListener("change", () => kind.value && set(() => straight.forEach((a) => (a.kind = kind.value as Arrow["kind"]))));
     p.appendChild(row("Type", kind));
   }
-  if (shapes.length && onlyShapes) {
+  if (arcs.length) {
+    p.appendChild(row("Step", seg<string>([["", "→", "One way"], ["even", "⇌", "Reversible"], ["unequal", "⇌ uneven", "Reversible, mostly forward"]], arcs.every((a) => a.eq === arcs[0].eq) ? arcs[0].eq ?? "" : undefined, (v) => set(() => arcs.forEach((a) => { if (v) a.eq = v as Arc["eq"]; else delete a.eq; })))));
+  }
+  const pockets = shapes.filter((a) => a.shape === "pocket"), profiles = shapes.filter((a) => a.shape === "profile");
+  if (profiles.length === 1 && onlyShapes && shapes.length === 1) {
+    const edit = Object.assign(document.createElement("button"), { textContent: "Edit states and energies…", className: "small-btn" });
+    edit.addEventListener("click", () => void profileDialog(profiles[0].id));
+    p.appendChild(row("", edit));
+    p.appendChild(row("Lines", seg<string>([["bars", "bars"], ["smooth", "smooth"]], profiles[0].profile?.smooth ? "smooth" : "bars", (v) => set(() => { if (profiles[0].profile) profiles[0].profile.smooth = v === "smooth" || undefined; }))));
+    p.appendChild(row("Text size (pt)", numField(profiles[0].ts ?? ed.doc.style.captionSize, 4, 36, 0.5, (v) => set(() => (profiles[0].ts = v)))));
+  }
+  if (pockets.length && pockets.length === shapes.length && onlyShapes) {
+    p.appendChild(row("Fill", colourPick(shared(pockets.map((a) => a.fill), POCKET.fill), (c) => set(() => pockets.forEach((a) => (a.fill = c ?? "#FFFFFF"))), POCKET_FILLS)));
+    p.appendChild(row("Line", seg<string>([["solid", "solid"], ["dash", "dashed"]], pockets[0].dash ? "dash" : "solid", (v) => set(() => pockets.forEach((a) => (a.dash = v === "dash" || undefined))))));
+    const fit = Object.assign(document.createElement("button"), { textContent: "Fit again", className: "small-btn", title: "Mould the outline around the atoms that are inside it now" });
+    fit.addEventListener("click", () => set(() => pockets.forEach((a) => fitPocket(a, atomsInside(ed.doc, a)))));
+    p.appendChild(row("", fit));
+  }
+  if (shapes.length === 1 && shapes[0].shape === "sym-chelate" && onlyShapes) {
+    const n = Object.assign(document.createElement("input"), { value: shapes[0].text ?? "N,N", size: 8, title: "The two donor atoms, separated by a comma" });
+    n.addEventListener("change", () => set(() => (shapes[0].text = n.value.trim() || undefined)));
+    p.appendChild(row("Donor atoms", n));
+  }
+  if (shapes.length && onlyShapes && !pockets.length && !profiles.length) {
     const group = SHAPE.get(shapes[0].shape ?? "")?.group;
     if (group && shapes.every((a) => SHAPE.get(a.shape ?? "")?.group === group)) {
       const sel = document.createElement("select");
@@ -1942,6 +2122,8 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     const styled = straight.filter((a) => !["equilibrium", "unequal", "retro", "line"].includes(a.kind));
     if (styled.length) p.appendChild(row("Head", seg<string>([["full", "filled"], ["open", "open"], ["half", "half"]], styled[0].hs ?? (styled[0].kind === "half" ? "half" : "full"), (v) => set(() => styled.forEach((a) => (a.hs = v as Arrow["hs"]))))));
     const bent = straight.filter((a) => a.kind === "bent");
+    const forks = straight.filter((a) => a.kind === "fork");
+    if (forks.length) p.appendChild(row("Spread", numField(forks[0].bend ?? 0.25, 0.05, 1, 0.05, (v) => set(() => forks.forEach((a) => (a.bend = v))))));
     if (bent.length) p.appendChild(row("Bend", numField(bent[0].bend ?? 0.45, -1.5, 1.5, 0.05, (v) => set(() => bent.forEach((a) => (a.bend = v))))));
   }
   if (straight.length || shapes.length) {
@@ -1964,8 +2146,8 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     const only = flippable[0]?.side === "out" ? "out" : "in";
     if (flippable.length) p.appendChild(row("", seg<number>("r" in flippable[0] ? [[0, `${only} outside`], [1, `${only} inside`]] : [[0, "in above"], [1, "in below"]], flippable[0].sideFlip ? 1 : 0, (v) => set(() => flippable.forEach((a) => (a.sideFlip = !!v || undefined))))));
   }
-  if (arcs.length) p.appendChild(row("Arrowhead", seg<string>([["yes", "yes"], ["no", "no"]], arcs[0].head === false ? "no" : "yes", (v) => set(() => arcs.forEach((a) => (a.head = v === "yes" ? undefined : false))))));
-  if (!onlyShapes) {
+  if (arcs.some((a) => !a.eq)) p.appendChild(row("Arrowhead", seg<string>([["yes", "yes"], ["no", "no"]], arcs[0].head === false ? "no" : "yes", (v) => set(() => arcs.forEach((a) => (a.head = v === "yes" ? undefined : false))))));
+  if (straight.length + curves.length + arcs.length && !straight.every((a) => a.kind === "fork") || curves.length || arcs.length) {
     const rev = document.createElement("button");
     rev.textContent = "Reverse direction";
     rev.className = "small-btn";
@@ -1976,7 +2158,7 @@ function arrowPanel(p: HTMLElement, arrows: AnyArrow[]) {
     }));
     p.appendChild(row("", rev));
   }
-  p.appendChild(row("Colour", colourPick(shared(arrows.map((a) => a.color ?? ("a0" in a ? "#808080" : undefined)), "#000000"), (c) => set(() => arrows.forEach((a) => (a.color = "a0" in a ? c ?? "#000000" : c))))));
+  p.appendChild(row("Colour", colourPick(shared(arrows.map((a) => a.color ?? ("a0" in a ? "#808080" : "shape" in a && a.shape === "pocket" ? POCKET.line : undefined)), "#000000"), (c) => set(() => arrows.forEach((a) => (a.color = "a0" in a ? c ?? "#000000" : c))))));
 }
 
 function colourSelection(c: string | undefined) {
@@ -2457,6 +2639,8 @@ function contextMenu(hit: Hit, e: MouseEvent) {
   } else if (hit?.kind === "arc") {
     const a = ed.doc.arcs.find((x) => x.id === hit.id)!;
     items.push(
+      { label: "Text…", action: () => editArcText(a.id) },
+      { label: "Reversible", checked: !!a.eq, action: () => ed.change(() => { if (a.eq) delete a.eq; else a.eq = "even"; }) },
       { label: "Arrowhead", checked: a.head !== false, action: () => ed.change(() => (a.head = a.head === false ? true : false)) },
       { label: "Thinner", action: () => ed.change(() => (a.w = Math.max(0.5, (a.w ?? ed.doc.style.arrowWidth * 5) / 1.25))) },
       { label: "Thicker", action: () => ed.change(() => (a.w = (a.w ?? ed.doc.style.arrowWidth * 5) * 1.25)) },
@@ -2474,6 +2658,8 @@ function contextMenu(hit: Hit, e: MouseEvent) {
       { label: "Delete", action: () => ed.change((d) => (d.arrows = d.arrows.filter((x) => x.id !== ar.id))) },
     );
     else items.push(
+      ...(ar.shape === "profile" ? [{ label: "Edit states and energies…", action: () => void profileDialog(ar.id) }] : []),
+      ...(ar.shape === "pocket" ? [{ label: "Fit again", action: () => ed.change(() => fitPocket(ar, atomsInside(ed.doc, ar))) }] : []),
       ...(ar.kind === "shape" ? [] : [{ label: "Conditions…", action: () => editConditions(ar.id) }]),
       { label: "Dashed", checked: !!ar.dash, action: () => ed.change(() => (ar.dash = !ar.dash || undefined)) },
       { label: "Type", sub: (["reaction", "equilibrium", "resonance", "retro", "line"] as const).map((k) => ({ label: k, checked: ar.kind === k, action: () => ed.change(() => (ar.kind = k)) })) },
@@ -3013,7 +3199,7 @@ function placeNext(from: Set<number>, product: Doc) {
   const L = ed.doc.style.bondLength, sized = (d: Doc) => { const b = renderDoc(d).bbox; return { x0: b.x0 / L, y0: b.y0 / L, x1: b.x1 / L, y1: b.y1 / L }; };
   const d = ed.doc, has = (x: { a: number; b: number }) => from.has(x.a) && from.has(x.b);
   const bare = { ...d, texts: [], arrows: [], arcs: [], curves: [], fills: [], rings: [], highlights: [], models: [] };
-  const src = sized({ ...bare, atoms: d.atoms.filter((a) => from.has(a.id)), bonds: d.bonds.filter(has), curves: d.curves.filter((k) => [k.from, k.to].every((e) => e.kind !== "point" && (e.kind === "atom" ? from.has(e.id) : has(ed.idx.bond.get(e.id)!)))) });
+  const src = sized({ ...bare, atoms: d.atoms.filter((a) => from.has(a.id)), bonds: d.bonds.filter(has), curves: d.curves.filter((k) => [k.from, k.to].every((e) => e.kind !== "point" && (e.kind === "atom" ? from.has(e.id) : e.kind === "gap" ? has(e) : has(ed.idx.bond.get(e.id)!)))) });
   const p = sized({ ...product, style: d.style });
   // everything else on the page, piece by piece
   const rest = [
@@ -3505,6 +3691,7 @@ ed.onContextMenu = contextMenu;
 ed.onEditLabel = editLabel;
 ed.onEditText = editText;
 ed.onEditArrow = editConditions;
+ed.onEditArc = editArcText;
 ed.status = (m) => ($("#status").textContent = m);
 $("#problems").addEventListener("click", () => ed.selectAtoms(ed.problems.keys()));
 

@@ -17,6 +17,17 @@ Reference for all features and keyboard shortcuts. On Windows and Linux, use Ctr
 - **Catalytic cycles**: select the intermediates and press the cycle button. They are placed around a circle, clockwise from the top, and joined by thick grey arcs with gaps at each station. Arcs can be made thicker, thinner, longer or shorter, recoloured, or have their heads removed from the right-click menu. *Reverse direction* in the panel turns an arrow round in its place.
 - Dashed lines for stage dividers, captions with a grey pill or box behind them (TURN-OVER), H-bonds (dotted bond tool) and the curved arrow tool with free ends for substrates going in and products coming out.
 
+## Schemes: reversible steps, energies, pockets and linked cycles
+
+- **Names on a cycle**: double-click an arc and type. The name sits outside the circle, inside it, or as a tag on the line (SET, HAT), always clear of the arc and its branches. A name such as −H₂O counts in *Check drawing*.
+- **Reversible steps**: select an arc and choose ⇌ under *Step*; the uneven form has a shorter reverse line.
+- **Linked cycles** (Mechanism section, Insert menu): two cycles that touch, with SET, HAT or any other tag between them and, if wanted, hν. Every step has a space to click and draw in.
+- **Energy profile** (Mechanism section, Insert menu): write one state per line with its energy (`TS1‡ 16.2`) and the diagram draws itself. An empty line starts another path, to compare a mutant with the wild type; a line without a number names the path; `-` leaves a state out. Double-click the diagram to change it.
+- **Active-site pocket**: select the substrate and the residues and press the button for an outline moulded around them, behind the structures. *Fit again* in the side panel follows them after you move things.
+- **Arrows to a bond about to form**: end a curved arrow halfway to the other atom. A dashed line shows the two atoms, and the arrow stays between them when either moves.
+- **Two paths** (Arrows): one arrow that splits in two; *Above* and *Below* name the paths, *Spread* sets how far apart they end.
+- **Symbols**: electron, electricity, light (hν), chelating ligand (set the donor atoms in the side panel) and sphere.
+
 ## Conditions, compound numbers and pictures
 
 - **Conditions on an arrow**: double-click a reaction arrow, or select it, and type under *Above* and *Below* in the panel (reagents, solvent, temperature). The text stays centred on the arrow and moves with it; the numbers in formulas such as K2CO3 are lowered.
@@ -56,6 +67,7 @@ Presets for ACS Document 1996 (14.4 pt bonds, 0.6 pt lines, 10 pt Arial), RSC, W
 - **Menus:** File, Edit (undo, clipboard, flip, colours, Style…), Insert (name/SMILES, amino acids, residues, rings, groups, from file, mechanism script, catalytic cycle), Structure (Check, Clean up, 3D view, name ↔ structure, highlight a group, expand abbreviations) and About (shortcuts).
 - **Side bar:** one **Ring** button opens every ring, including two cyclohexane chairs; the **groups** button (CH₃, OMe, CO₂H, NO₂, Boc…) replaces an end atom, grows from any other atom, or places the group on empty space.
 - **Text:** select a caption (or type one) and the side panel sets its font (sans, serif or mono), size, alignment, colour, background, bold, italic and underline. While typing, select characters and click B, I, U, x₂ or x² to style only those. PDF export embeds matching Liberation fonts.
+- **Side panel:** the drawing settings of the selection come first, and its name, formula, identifiers and the 2D/3D switch are always below them. Click a colour to open the palette, a heading to fold its card, a formula or identifier to copy it. Sliders change the drawing while you drag. Drag the panel's left edge to resize it, or hide it with the button there.
 - **Arrows:** select any arrow (straight, curved or cycle arc) to change its colour, or set the colour for new arrows in Edit → Colour for new arrows.
 - **Insert bar** in the toolbar: type a name, abbreviation, CAS number or SMILES and press Enter. **⋯** opens the full insert dialog (molfile/SDF, online lookup).
 - **Amino acids** button (side bar, under *Biochemistry*, or Insert → Amino acid or peptide): click any of the 20 amino acids (plus Sec, Orn) to add it as a side chain on a backbone stub, a residue in a chain (stubs on N and C), a free amino acid or a zwitterion, optionally with pH 7 charges. The picker stays open so you can add several. Choose **Peptide** to build a chain: click amino acids in order (or type `SHD` or `Ser-His-Asp`), pick the ends (free, zwitterion, stubs inside a protein, or Ac…NH₂) and press *Add peptide*.

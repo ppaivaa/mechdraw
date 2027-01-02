@@ -23,6 +23,7 @@ export interface NextStep {
 
 const joins = (idx: Index, a: Anchor): number[] => {
   if (a.kind === "atom") return idx.atom.has(a.id) ? [a.id] : [];
+  if (a.kind === "gap") return idx.atom.has(a.a) && idx.atom.has(a.b) ? [a.a, a.b] : [];
   if (a.kind === "bond") { const b = idx.bond.get(a.id); return b ? [b.a, b.b] : []; }
   return [];
 };

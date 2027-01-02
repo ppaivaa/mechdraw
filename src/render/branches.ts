@@ -55,6 +55,14 @@ export function arcBranches(a: Arc): Branch[] {
   return out;
 }
 
+/** The two ways of a forked arrow: a shared stem, then a curve to each head. The first ends on the left of the direction of travel. */
+export function forkPaths(a: Arrow): { p0: Pt; split: Pt; c1: Pt; c2: Pt; p3: Pt; t: Pt }[] {
+  const len = Math.hypot(a.x2 - a.x1, a.y2 - a.y1) || 1, t = { x: (a.x2 - a.x1) / len, y: (a.y2 - a.y1) / len };
+  const go = (d: number, n: number): Pt => ({ x: a.x1 + t.x * d * len + t.y * n * len, y: a.y1 + t.y * d * len - t.x * n * len });
+  const off = a.bend ?? 0.25;
+  return [off, -off].map((n) => ({ p0: go(0, 0), split: go(0.35, 0), c1: go(0.62, 0), c2: go(0.6, n), p3: go(1, n), t }));
+}
+
 /** Line width and head length of the branches, in points. */
 export function branchStroke(st: StyleSpec, a: Arc | Arrow): { w: number; hl: number } {
   if ("r" in a) { const w = Math.max(st.arrowWidth * 1.5, (a.w ?? st.arrowWidth * 5) * 0.4); return { w, hl: w * 5 }; }

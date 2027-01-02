@@ -425,3 +425,12 @@ dialog .doubts .n { display: inline-block; width: 17px; height: 17px; margin-rig
 #panel-edge button { position: absolute; top: 50%; left: -7px; width: 15px; height: 44px; margin-top: -22px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--muted); font-size: 12px; opacity: 0; transition: opacity .12s; cursor: pointer; }
 #panel-edge:hover button, #panel-edge.shut button, #panel-edge button:focus-visible { opacity: 1; }
 #panel-edge.shut { width: 9px; margin: 0; }
+dialog:has(.profile-edit) { max-width: none; width: min(880px, 94vw); }
+.profile-edit { display: grid; grid-template-columns: 240px 1fr; gap: 18px; }
+.profile-edit textarea { box-sizing: border-box; font-size: 13px; line-height: 1.5; resize: vertical; }
+.profile-edit .hint { margin: 6px 0 10px; font-size: 12px; color: var(--muted); }
+.profile-edit label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 6px 0; }
+.profile-edit label input, .profile-edit label select { width: 150px; box-sizing: border-box; }
+.profile-view { display: grid; place-items: center; min-height: 320px; border-radius: 8px; background: #fff; color: #777; overflow: hidden; }
+.profile-view svg { width: 100%; height: 100%; max-height: 420px; }
+#panel [data-arc-text] { flex: 1; width: 100%; min-width: 0; box-sizing: border-box; }

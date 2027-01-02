@@ -61,7 +61,7 @@ export function contentsOf(doc: Doc, idx: Index, box: Box): Added {
   for (const b of doc.bonds) if (s.atoms.has(b.a) && s.atoms.has(b.b)) s.bonds.add(b.id);
   for (const t of doc.texts) { const b = textBoxBounds(doc, t); if (inside({ x: (b.x0 + b.x1) / 2 / L, y: (b.y0 + b.y1) / 2 / L })) s.texts.add(t.id); }
   for (const a of doc.arrows) if (inside({ x: a.x1, y: a.y1 }) && inside({ x: a.x2, y: a.y2 })) s.arrows.add(a.id);
-  const on = (e: Anchor) => (e.kind === "point" ? inside(e) : e.kind === "atom" ? s.atoms.has(e.id) : s.bonds.has(e.id));
+  const on = (e: Anchor) => (e.kind === "point" ? inside(e) : e.kind === "atom" ? s.atoms.has(e.id) : e.kind === "gap" ? s.atoms.has(e.a) && s.atoms.has(e.b) : s.bonds.has(e.id));
   for (const k of doc.curves) if (on(k.from) && on(k.to)) s.curves.add(k.id);
   return s;
 }
@@ -99,7 +99,7 @@ function resize(d: Doc, k: number, look = k): void {
   for (const t of d.texts) { t.x *= k; t.y *= k; t.size = (t.size ?? d.style.captionSize) * look; }
   for (const a of d.arrows) { a.x1 *= k; a.y1 *= k; a.x2 *= k; a.y2 *= k; a.s = by(a.s); }
   for (const c of d.curves) { for (const e of [c.from, c.to]) if (e.kind === "point") { e.x *= k; e.y *= k; } c.cx *= k; c.cy *= k; c.s = by(c.s); }
-  for (const a of d.arcs) { a.x *= k; a.y *= k; a.r *= k; a.w = (a.w ?? d.style.arrowWidth * 5) * look; }
+  for (const a of d.arcs) { a.x *= k; a.y *= k; a.r *= k; a.w = (a.w ?? d.style.arrowWidth * 5) * look; if (a.text) a.ts = (a.ts ?? d.style.captionSize) * look; }
 }
 
 function shift(d: Doc, dx: number, dy: number, s?: Added): void {

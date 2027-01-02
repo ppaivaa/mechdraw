@@ -4,7 +4,12 @@ import { atomicNumber } from "../model/elements";
 import { parseMarkup, type Span } from "../chem/labels";
 import { arrowConditions, atomSpans, hasLabel, labelBoxes, labelDir, onWhite, textBoxBounds } from "../render/svg";
 import { curveGeom, type LabelBox } from "../render/curves";
-import { arcBranches, arrowBranches, branchStroke } from "../render/branches";
+import { arcBranches, arrowBranches, branchStroke, forkPaths } from "../render/branches";
+import { arcCaption, reversible } from "../render/arctext";
+import { drawProfile } from "../render/profile";
+import { outlineOf, smoothLoop } from "../render/pocket";
+import { POCKET } from "../render/svg";
+import { boltPoints, chelate, hvWave, sphereSteps } from "../render/shapes";
 import { measure } from "../render/text";
 
 // Writes ChemDraw CDXML. Coordinates are points (bond units × the style's bond length), y down,
@@ -166,18 +171,61 @@ const CDX_GRAPHIC: Record<string, string> = {
   "orb-p": `GraphicType="Orbital" OrbitalType="p"`, "orb-sp3": `GraphicType="Orbital" OrbitalType="hybridPlus"`, "orb-dxy": `GraphicType="Orbital" OrbitalType="dxy"`, "orb-dz2": `GraphicType="Orbital" OrbitalType="dz2Plus"`,
 };
 
+/** Shapes ChemDraw has no symbol for, as lines, curves and captions. */
+function writeDrawnShape(w: Writer, a: Arrow): string {
+  const st = w.doc.style, L = w.L, lw = st.lineWidth * (a.s ?? 1) * (a.w ?? 1), color = w.color(a.color);
+  const X = Math.min(a.x1, a.x2), Y = Math.min(a.y1, a.y2), W = Math.abs(a.x2 - a.x1), H = Math.abs(a.y2 - a.y1);
+  const xy = (p: [number, number]) => ({ x: p[0], y: p[1] });
+  const curve = (pts: { x: number; y: number }[], extra = "", width = lw, col = color) => `<curve id="${w.next()}" CurvePoints="${bezierAttrs(w, pts)}" FillType="None" LineWidth="${f(width)}"${extra}${col}/>`;
+  const text = (s: string, x: number, y: number, size: number) => writeText(w, { id: 0, x, y, text: s, size: size * L, align: "center", color: a.color });
+  const disc = (x: number, y: number, r: number, fill: string) => rectCurve(w, (x - r) * L, (y - r) * L, (x + r) * L, (y + r) * L, r * L, fill);
+  switch (a.shape) {
+    case "pocket": {
+      const pts = outlineOf(a);
+      if (pts.length < 3) return "";
+      const { segs } = smoothLoop(pts), n = segs.length, pw = st.lineWidth * 2 * (a.s ?? 1) * (a.w ?? 1);
+      const cp = bezierAttrs(w, segs.flatMap((_, i) => { const before = segs[(i + n - 1) % n]; return [before[1], pts[i], segs[i][0]]; }));
+      const line = `<curve id="${w.next()}" Closed="yes" FillType="None" LineWidth="${f(pw)}"${a.dash ? ` LineType="Dashed"` : ""}${w.color(a.color ?? POCKET.line)} CurvePoints="${cp}"/>`;
+      return `<curve id="${w.next()}" Closed="yes" FillType="Solid" LineType="None"${w.color(a.fill ?? POCKET.fill)} CurvePoints="${cp}" Z="1"/>` + line;
+    }
+    case "profile": {
+      const d = drawProfile(w.doc, a);
+      return d.lines.map((ln) => {
+        const q = ln.pts.map((p) => ({ x: p.x / L, y: p.y / L })), e = q[q.length - 1];
+        return curve(ln.curve ? [q[0], q[0], q[1], q[2], e, e] : [q[0], q[0], q[0], e, e, e], `${ln.dash ? ` LineType="Dashed"` : ""}${ln.head ? ` ArrowheadHead="Full" ${HEAD}` : ""}`, ln.w, w.color(ln.color));
+      }).join("") + d.texts.map((t) => writeText(w, t)).join("");
+    }
+    case "sym-e": { const r = Math.min(W, H) / 2; return disc(X + W / 2, Y + H / 2, r, a.color ?? "#000000") + disc(X + W / 2, Y + H / 2, r * 0.88, "#FFFFFF") + text("e^{−}", X + W / 2, Y + H / 2, H * 0.62); }
+    case "sym-bolt": return polygonCurve(w, boltPoints(X, Y, W, H), a.color ?? "#000000");
+    case "sym-hv": {
+      const s = hvWave(X, Y, W, H), start = xy(s[0][0]), end = { x: X + W, y: xy(s[s.length - 1][2]).y };
+      const pts = [start, start, ...s.slice(1).flatMap((q, i, all) => [...q.map(xy), ...(i === all.length - 1 ? [xy(q[2])] : [])])];
+      return curve(pts) + curve([pts[pts.length - 1], pts[pts.length - 1], pts[pts.length - 1], end, end, end], ` ArrowheadHead="Full" ${HEAD}`) + text("hν", X + W / 2, Y + H * 0.2, H * 0.5);
+    }
+    case "sym-chelate": {
+      const c = chelate(X, Y, W, H, a.text), q = c.arc.map(xy);
+      return curve([q[0], q[0], q[1], q[2], q[3], q[3]]) + c.ends.map((e) => text(e.text, e.x, e.y, c.size)).join("");
+    }
+    case "sym-sphere": { const r = Math.min(W, H) / 2; return sphereSteps(a.color ?? "#000000").map(({ c, k }) => disc(X + W / 2 - r * 0.3 * (1 - k), Y + H / 2 - r * 0.34 * (1 - k), r * k, c)).join(""); }
+    case "sym-dplus": return text("δ+", X + W / 2, Y + H / 2, H * 1.05);
+    case "sym-dminus": return text("δ−", X + W / 2, Y + H / 2, H * 1.05);
+  }
+  return "";
+}
+
 function writeArrow(w: Writer, a: Arrow) {
   if (a.kind === "shape") {
     const g = CDX_GRAPHIC[a.shape ?? ""];
-    if (!g) return "";
+    if (!g) return writeDrawnShape(w, a);
     const box = `BoundingBox="${f(Math.max(a.x1, a.x2) * w.L)} ${f(Math.max(a.y1, a.y2) * w.L)} ${f(Math.min(a.x1, a.x2) * w.L)} ${f(Math.min(a.y1, a.y2) * w.L)}"`;
     return `<graphic id="${w.next()}" ${box} ${g}${w.color(a.color)}/>`;
   }
+  if (a.kind === "fork") return forkPaths(a).map((g) => `<curve id="${w.next()}" CurvePoints="${bezierAttrs(w, [g.p0, g.p0, g.p0, g.split, g.split, g.c1, g.c2, g.p3, g.p3])}" FillType="None" LineWidth="${f(w.doc.style.arrowWidth * (a.s ?? 1) * (a.w ?? 1))}"${a.dash ? ` LineType="Dashed"` : ""} ArrowheadHead="Full" ${HEAD}${w.color(a.color)}/>`).join("");
   const t = w.p(a.x1, a.y1), h = w.p(a.x2, a.y2);
   const box = `BoundingBox="${f(Math.min(a.x1, a.x2) * w.L)} ${f(Math.min(a.y1, a.y2) * w.L)} ${f(Math.max(a.x1, a.x2) * w.L)} ${f(Math.max(a.y1, a.y2) * w.L)}"`;
   const extra = [a.dash ? `LineType="Dashed"` : "", a.s && a.s !== 1 ? `LineWidth="${f(w.doc.style.arrowWidth * a.s)}"` : ""].filter(Boolean).join(" ");
   const both = a.heads === "both" ? ` ArrowheadTail="Full"` : "";
-  const heads: Record<Exclude<Arrow["kind"], "shape">, string> = {
+  const heads: Record<Exclude<Arrow["kind"], "shape" | "fork">, string> = {
     reaction: `ArrowheadHead="Full"${both} ${HEAD}`,
     noreaction: `ArrowheadHead="Full" NoGo="Cross" ${HEAD}`,
     unequal: `ArrowheadHead="HalfLeft" ArrowheadTail="HalfLeft" ArrowShaftSpacing="${f(w.doc.style.arrowHead * 0.6)}" ${HEAD}`,
@@ -189,7 +237,7 @@ function writeArrow(w: Writer, a: Arrow) {
     retro: `ArrowheadHead="Full" ArrowheadType="Hollow" HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"`,
     line: `FillType="None"`,
   };
-  return `<arrow id="${w.next()}" ${box} FillType="None" ${heads[a.kind as Exclude<Arrow["kind"], "shape">]} Head3D="${h} 0" Tail3D="${t} 0" ${extra}${w.color(a.color)}/>`.replace(/\s+\//, "/");
+  return `<arrow id="${w.next()}" ${box} FillType="None" ${heads[a.kind as Exclude<Arrow["kind"], "shape" | "fork">]} Head3D="${h} 0" Tail3D="${t} 0" ${extra}${w.color(a.color)}/>`.replace(/\s+\//, "/");
 }
 
 /** ChemDraw lists each anchor with its in and out handles: in0 A0 out0 in1 A1 out1 … */
@@ -217,7 +265,13 @@ function writeBranches(w: Writer, a: Arc | Arrow) {
 }
 
 /** A cycle arc as a Bézier curve made of segments of at most 90°. */
-function writeArc(w: Writer, a: Arc) {
+function writeArc(w: Writer, a: Arc): string {
+  if (a.eq) {
+    // two opposite half-headed arcs
+    const q = reversible(a.w ?? w.doc.style.arrowWidth * 5), span = ((a.a1 - a.a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI), cut = a.eq === "unequal" ? span * q.short : 0;
+    const bare = { ...a, eq: undefined, head: true, w: q.w }, barb = a.rev ? "HalfRight" : "HalfLeft";
+    return [{ ...bare, r: a.r + q.off / w.L }, { ...bare, r: a.r - q.off / w.L, a0: a.a0 + cut, a1: a.a0 + span - cut, rev: !a.rev }].map((x) => writeArc(w, x).replace(/(Arrowhead(?:Head|Tail))="Full"/, `$1="${barb}"`)).join("");
+  }
   const span = ((a.a1 - a.a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI;
   const n = Math.max(1, Math.ceil(span / (Math.PI / 2)));
   const d = span / n, k = (4 / 3) * Math.tan(d / 4) * a.r;
@@ -271,12 +325,14 @@ export function writeCDXML(doc: Doc): string {
   const st = doc.style;
   const body: string[] = [];
   // background shapes first so they sit behind everything
+  for (const a of doc.arrows) if (a.shape === "pocket") body.push(writeArrow(w, a));
   for (const h of doc.highlights ?? []) body.push(haloCurves(w, idx, h.atoms, h.bonds, onWhite(h.color, h.opacity ?? 0.45)));
   for (const fl of doc.fills ?? []) {
     const pts = fl.atoms.map((id) => idx.atom.get(id)).filter((a): a is Atom => !!a);
     if (pts.length >= 3) body.push(polygonCurve(w, pts, onWhite(fl.color, fl.gradient ? 0.5 : fl.opacity ?? 0.3)));
   }
   for (const a of doc.arcs ?? []) body.push(writeArc(w, a), ...writeBranches(w, a));
+  for (const a of doc.arcs ?? []) { const t = arcCaption(doc, a); if (t) body.push(writeText(w, t)); }
   for (const t of doc.texts) body.push(writeText(w, t));
   for (const frag of idx.fragments()) {
     const ids = new Map<number, number>();
@@ -298,7 +354,7 @@ export function writeCDXML(doc: Doc): string {
     const A = idx.atom.get(b.a)!, B = idx.atom.get(b.b)!;
     body.push(writeArrow(w, { id: 0, x1: A.x, y1: A.y, x2: B.x, y2: B.y, kind: "line", dash: true, color: b.color }));
   }
-  for (const a of doc.arrows) body.push(writeArrow(w, a), ...writeBranches(w, a), ...writeConditions(w, a));
+  for (const a of doc.arrows) if (a.shape !== "pocket") body.push(writeArrow(w, a), ...writeBranches(w, a), ...writeConditions(w, a));
   const boxes = doc.curves?.length ? labelBoxes(doc, idx) : new Map<number, LabelBox>();
   for (const k of doc.curves ?? []) body.push(writeCurve(w, idx, k, boxes));
   const table = ["#FFFFFF", "#000000", ...w.colors]
