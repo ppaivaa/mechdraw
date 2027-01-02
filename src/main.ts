@@ -1,3 +1,5 @@
+import { atomInfo } from "./model/valence";
+import { wedgeOnFlat } from "./model/sense";
 import { SHAPES, SHAPE, shapeIcon, type ShapeGroup } from "./render/shapes";
 import { createRichEditor, type RichEditor, type RichCommand } from "./editor/richtext";
 import "./style.css";
@@ -2216,10 +2218,15 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
   ed.change((d) => {
     const idx = new Index(d);
     const keys = new Set(rings.map(ringKey));
+    // an N–H (pyrrole, indole, imidazole) keeps its H when its bonds become hybrid
+    if (kind !== "none") for (const id of new Set(rings.flat())) {
+      const a = idx.atom.get(id)!, h = a.hCount === undefined && !a.label && ["N", "P"].includes(a.el) ? atomInfo(idx, a).h : 0;
+      if (h && !(idx.adj.get(id) ?? []).some((b) => b.order === 1.5)) a.hCount = h;
+    }
     // undo the charge an earlier mark put on a ring atom
     for (const m of d.rings ?? []) if (keys.has(ringKey(m.atoms)) && m.chargeAtom != null) {
       const a = idx.atom.get(m.chargeAtom);
-      if (a) { delete a.hideCharge; if (m.sign === "+" || m.sign === "−") delete a.charge; }
+      if (a) { delete a.hideCharge; if (!m.ownCharge && (m.sign === "+" || m.sign === "−")) delete a.charge; }
     }
     d.rings = (d.rings ?? []).filter((m) => !keys.has(ringKey(m.atoms)));
     const setOrder = (path: number[], closed: boolean) => {
@@ -2240,13 +2247,13 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
       const span = kind === "arc" ? ncnSpan(r) ?? undefined : undefined;
       if (span) setOrder(span, false); else setOrder(r, true);
       // a + or − in the ring is a real charge on one ring atom, drawn only as the sign in the ring
-      let chargeAtom: number | undefined;
+      let chargeAtom: number | undefined, ownCharge: true | undefined;
       const q = sign === "+" ? 1 : sign === "−" ? -1 : 0;
       if (q) {
         const where = span ?? r;
         const has = where.map((id) => idx.atom.get(id)!).find((a) => a.charge === q);
         const pick = has ?? where.map((id) => idx.atom.get(id)!).find((a) => (q > 0 ? a.el === "N" : a.el === "C")) ?? idx.atom.get(where[0])!;
-        if (!has) pick.charge = q;
+        if (!has) pick.charge = q; else ownCharge = true;
         pick.hideCharge = true;
         chargeAtom = pick.id;
         // protonated imidazole (HIP): both nitrogens carry an H
@@ -2255,7 +2262,7 @@ async function markRings(rings: number[][], kind: RingMarkKind, sign?: string) {
           if (a.el === "N" && (idx.adj.get(id) ?? []).length === 2 && !a.hCount) a.hCount = 1;
         }
       }
-      d.rings.push({ id: newId(d), atoms: r, dashed: kind !== "circle" || undefined, span, sign: sign || undefined, chargeAtom });
+      d.rings.push({ id: newId(d), atoms: r, dashed: kind !== "circle" || undefined, span, sign: sign || undefined, chargeAtom, ownCharge });
     }
     // give the rings their alternating bonds back
     if (kind === "none") localiseRings(d, rings);
@@ -3253,7 +3260,8 @@ async function checkStructure() {
     ? `<h3>From one step to the next</h3><ul class="steps">${path.issues.map((x, i) => `<li><b>${esc(x.step)}</b> ${esc(x.message)} <button type="button" class="link" data-step="${i}">Show</button></li>`).join("")}</ul><p style="color:var(--muted);font-size:12px">These steps are marked in violet on their arrows. Click a mark to read it again; it goes when the step adds up.</p>`
     : `<h3>From one step to the next</h3><p>${path.steps === 1 ? "The step adds" : `All ${path.steps} steps add`} up: atoms, charge and curved arrows agree with what comes in and goes out.</p>`;
   const st = await stereoLabels(ed.doc, ids).catch(() => null), open = st ? undefinedCentres(st) : [];
-  const stereo = !open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`;
+  const only = ids && new Set(ids), flat = [...new Set(ed.doc.atoms.filter((a) => !only || only.has(a.id)).map((a) => wedgeOnFlat(ed.idx, a)).filter((x): x is string => !!x))];
+  const stereo = (flat.length ? `<h3>Stereo bonds</h3><ul>${flat.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "") + (!open.length ? "" : `<h3>Stereochemistry</h3><p>${open.length === 1 ? "One stereocentre has" : `${open.length} stereocentres have`} no wedge, so ${open.length === 1 ? "its" : "their"} configuration isn't defined. That is fine for a racemate or when it doesn't matter. <button type="button" class="link" data-open>Show</button></p>`);
   markSteps(path);
   let showStep = -1;
   await dialog(

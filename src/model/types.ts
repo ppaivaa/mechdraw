@@ -210,6 +210,8 @@ export interface RingMark {
   sign?: string;
   /** The ring atom that carries the charge the sign stands for (its own charge is then hidden). */
   chargeAtom?: number;
+  /** That atom had the charge before the mark, so it keeps it when the mark goes. */
+  ownCharge?: boolean;
   color?: string;
 }
 

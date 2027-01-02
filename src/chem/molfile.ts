@@ -1,7 +1,9 @@
 import type { Atom, Bond, Doc } from "../model/types";
 import { Index, addAtom, addBond, emptyDoc } from "../model/doc";
 import { atomInfo } from "../model/valence";
-import { isElement, ORGANIC_SUBSET } from "../model/elements";
+import { kekulise } from "../model/kekule";
+import { isMetal } from "../model/sense";
+import { ORGANIC_SUBSET, allowedValences, isElement } from "../model/elements";
 
 /** Ångström per bond-length unit in exported files (a C–C bond is 1.5 Å, as RDKit draws it). */
 export const ANGSTROM = 1.5;
@@ -16,6 +18,19 @@ export interface MolWriteOptions {
   /** Only these atoms (a fragment). */
   atomIds?: Set<number>;
   title?: string;
+}
+
+/** A plain bond from this atom to a metal that its valence has no room for: a coordination bond. */
+function donates(idx: Index, b: Bond, id: number): boolean {
+  const a = idx.atom.get(id)!, m = idx.other(b, id);
+  if (!m || a.label || m.label || isMetal(a.el) || !isMetal(m.el)) return false;
+  const all = (idx.adj.get(id) ?? []).filter((x) => x.style !== "hbond" && x.style !== "dative"), v = allowedValences(a.el, a.charge ?? 0);
+  return !!v?.length && all.reduce((s, x) => s + x.order, 0) > v[0] && a.el !== "C";
+}
+/** N→O or S→O, which is N+–O− written with an arrow. */
+function toOxygen(idx: Index, b: Bond): boolean {
+  const o = idx.atom.get(b.b), d = idx.atom.get(b.a);
+  return b.style === "dative" && o?.el === "O" && !o.label && !o.charge && !!d && !isMetal(d.el) && d.el !== "*" && idx.adj.get(o.id)!.length === 1;
 }
 
 /**
@@ -43,15 +58,22 @@ export function toMolblock(doc: Doc, opts: MolWriteOptions = {}): string {
   atoms.forEach((a, i) => {
     const sym = a.label || !isElement(a.el) ? "*" : a.el;
     lines.push(`${num(a.x * ANGSTROM)}${num(-a.y * ANGSTROM)}${num(0)} ${pad(sym, 3, true)} 0  0  0  0  0  0  0  0  0  0  0  0`);
-    if (a.charge) chg.push(`${pad(i + 1, 4)}${pad(a.charge, 4)}`);
+    const oxide = (idx.adj.get(a.id) ?? []).filter((b) => toOxygen(idx, b)).reduce((q, b) => q + (b.a === a.id ? 1 : -1), a.charge ?? 0);
+    if (oxide) chg.push(`${pad(i + 1, 4)}${pad(oxide, 4)}`);
     if (a.radical) rad.push(`${pad(i + 1, 4)}${pad(a.radical === 1 ? 2 : 3, 4)}`);
     if (a.isotope) iso.push(`${pad(i + 1, 4)}${pad(a.isotope, 4)}`);
     if (a.label) alias.push(`A  ${pad(i + 1, 3)}\n${a.label}`);
   });
   for (const h of extraH) lines.push(`${num(h.x * ANGSTROM)}${num(-h.y * ANGSTROM)}${num(0)} H   0  0  0  0  0  0  0  0  0  0  0  0`);
+  // hybrid bonds as alternating ones, the form every program reads (RDKit refuses aromatic bonds on a charged carbon)
+  const kek = bonds.some((b) => b.order === 1.5) ? kekulise(doc, idx) : null, open = new Set(kek?.unmatched);
   for (const b of bonds) {
-    let type = b.order === 1.5 ? 4 : b.order;
+    let type: number = b.order !== 1.5 ? b.order : open.has(b.a) || open.has(b.b) ? 4 : kek!.doubles.has(b.id) ? 2 : 1;
     if (b.style === "dative") type = 9;
+    // coordination drawn as a plain line to an atom that is already full, and N→O, in the form RDKit reads
+    const from = type === 1 && (donates(idx, b, b.a) ? b.a : donates(idx, b, b.b) ? b.b : 0);
+    if (from) { lines.push(`${pad(num0.get(from)!, 3)}${pad(num0.get(from === b.a ? b.b : b.a)!, 3)}  9  0`); continue; }
+    if (toOxygen(idx, b)) type = 1;
     const stereo = b.style === "wedge" ? 1 : b.style === "hash" ? 6 : b.style === "wavy" ? 4 : 0;
     lines.push(`${pad(num0.get(b.a)!, 3)}${pad(num0.get(b.b)!, 3)}${pad(type, 3)}${pad(stereo, 3)}`);
   }

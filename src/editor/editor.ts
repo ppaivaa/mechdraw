@@ -473,7 +473,19 @@ export class Editor {
     d.curves = d.curves.filter((k) => ok(k.from) && ok(k.to));
     // ring shading goes when any ring atom does; highlights just lose the deleted parts
     d.fills = (d.fills ?? []).filter((f) => f.atoms.every((id) => atoms.has(id)));
-    d.rings = (d.rings ?? []).filter((r) => r.atoms.every((id) => atoms.has(id)));
+    // a delocalisation mark goes too once one of its bonds is set to single, double or triple
+    const lx = d.rings?.length ? new Index(d) : null;
+    const whole = (r: { atoms: number[]; span?: number[] }) => {
+      const p = r.span ?? r.atoms;
+      return p.every((id, i) => { const b = !r.span || i < p.length - 1 ? lx!.bondBetween(id, p[(i + 1) % p.length]) : null; return !b || b.style !== "plain" || b.order === 1.5; });
+    };
+    d.rings = (d.rings ?? []).filter((r) => {
+      if (!r.atoms.every((id) => atoms.has(id))) return false;
+      if (whole(r)) return true;
+      const a = r.chargeAtom != null ? d.atoms.find((x) => x.id === r.chargeAtom) : null;
+      if (a) delete a.hideCharge; // the charge shows on its atom again
+      return false;
+    });
     d.highlights = (d.highlights ?? [])
       .map((h) => ({ ...h, atoms: h.atoms.filter((id) => atoms.has(id)), bonds: h.bonds.filter((id) => bonds.has(id)) }))
       .filter((h) => h.atoms.length || h.bonds.length);

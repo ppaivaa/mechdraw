@@ -45,9 +45,9 @@ export function tablePosition(z: number): { row: number; col: number } {
  */
 const VALENCES: Record<string, number[]> = {
   H: [1], He: [0], Li: [1], Be: [2], B: [3], C: [4], N: [3], O: [2], F: [1], Ne: [0],
-  Na: [1], Mg: [2], Al: [3, 6], Si: [4], P: [3, 5, 7], S: [2, 4, 6], Cl: [1], Ar: [0],
-  K: [1], Ca: [2], Ga: [3], Ge: [4], As: [3, 5, 7], Se: [2, 4, 6], Br: [1], Kr: [0, 2],
-  Rb: [1], Sr: [2], In: [3], Sn: [2, 4], Sb: [3, 5, 7], Te: [2, 4, 6], I: [1, 3, 5], Xe: [0, 2, 4, 6],
+  Na: [1], Mg: [2], Al: [3, 6], Si: [4], P: [3, 5], S: [2, 4, 6], Cl: [1], Ar: [0],
+  K: [1], Ca: [2], Ga: [3], Ge: [4], As: [3, 5], Se: [2, 4, 6], Br: [1], Kr: [0, 2],
+  Rb: [1], Sr: [2], In: [3], Sn: [2, 4], Sb: [3, 5, 7], Te: [2, 4, 6], I: [1, 3, 5, 7], Xe: [0, 2, 4, 6],
   Cs: [1], Ba: [2], Tl: [1, 3], Pb: [2, 4], Bi: [3, 5, 7], Po: [2, 4, 6], At: [1, 3, 5, 7], Rn: [0],
 };
 
@@ -69,13 +69,17 @@ export function allowedValences(sym: string, charge: number): number[] | null {
   if (g >= 15) {
     // N+ behaves like C, O+ like N, O- like F, N- like O: isoelectronic element
     const iso = symbolOf(z - charge);
+    // trihalides such as I3− and Br3−
+    if (sym === "Cl" && charge === -1) return [0, 2];
     const v = VALENCES[iso];
     if (v && group(z - charge) <= 18 && Math.abs(charge) <= 2) return v;
     return VALENCES[sym].map((x) => x + charge).filter((x) => x >= 0);
   }
   if (g === 14 || g === 13) {
     // C+ and C- are both trivalent; B- is tetravalent (borate)
-    if (sym === "B" && charge === -1) return [4];
+    if (g === 13 && charge === -1) return [4];
+    // silicates: five bonds with one − charge (an intermediate), six with two
+    if (sym !== "C" && charge < 0 && charge >= -2) return charge === -1 ? [3, 5] : [6];
     return VALENCES[sym].map((x) => x - Math.abs(charge)).filter((x) => x >= 0);
   }
   // groups 1 and 2 cations: Na+ 0, Mg2+ 0

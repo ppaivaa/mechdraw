@@ -1,6 +1,7 @@
 import type { Atom, Bond } from "./types";
 import { Index } from "./doc";
 import { ORGANIC_SUBSET, allowedValences, isElement } from "./elements";
+import { isMetal, senseProblem } from "./sense";
 import { ABBREVIATIONS } from "../chem/abbreviations";
 
 /** Bond order as counted for valence; H-bonds and dative bonds to the atom don't count. */
@@ -19,9 +20,48 @@ export interface AtomInfo {
 }
 
 function bondSum(idx: Index, a: Atom): number {
-  let s = 0;
-  for (const b of idx.adj.get(a.id) ?? []) s += valenceContribution(b, a.id);
+  let s = 0, hybrid = 0, double = false;
+  for (const b of idx.adj.get(a.id) ?? []) {
+    const v = valenceContribution(b, a.id);
+    s += v;
+    if (v === 1.5) hybrid++;
+    if (v === 2) double = true;
+  }
+  // pyrrole N–H, furan O, thiophene S and the C− or C+ of a charged ring take no double bond,
+  // nor does a ring C=O (pyridone, uracil): their hybrid bonds count as single
+  if (hybrid && (a.el !== "C" || a.charge || double)) {
+    const lim = allowedValences(a.el, a.charge ?? 0)?.[0], single = s - hybrid / 2, h = a.hCount ?? 0;
+    if (lim !== undefined && single + h <= lim && (a.el === "C" || s + h > lim)) return single;
+  }
   return s;
+}
+
+/**
+ * Bonds and unpaired electrons an atom really uses. Plain lines to a metal are often coordination bonds
+ * (His N–Zn, a bridging Cys S): they only count as far as the atom has room for them.
+ */
+function usedValence(idx: Index, a: Atom, allowed: number[] | null): number {
+  const bonds = idx.adj.get(a.id) ?? [], other = (b: Bond) => idx.atom.get(b.a === a.id ? b.b : b.a);
+  const used = Math.round(bondSum(idx, a) * 2) / 2 + (a.radical ?? 0);
+  if (!allowed?.length) return used;
+  const lim = allowed[0];
+  if (isMetal(a.el)) {
+    // the other way round: what binds a Mg or Na ion doesn't use up its valence, except carbon and hydrogen
+    const own = bonds.reduce((s, b) => s + (["C", "H"].includes(other(b)?.el ?? "") ? valenceContribution(b, a.id) : 0), 0);
+    return Math.max(own, Math.min(used, allowed[allowed.length - 1]));
+  }
+  // giving a lone pair takes none of the donor's valence; an atom without one (neutral C, N+) can't give any, while S+ still has one
+  const hasPair = ((a.charge ?? 0) <= 0 || ["S", "Se", "Te"].includes(a.el)) && !(a.el === "C" && !a.charge);
+  const toMetal = !hasPair ? 0 : bonds.filter((b) => valenceContribution(b, a.id) === 1 && ((b.style === "dative" && b.a === a.id) || isMetal(other(b)?.el ?? "*"))).length;
+  if (used > lim && toMetal) return Math.max(used - toMetal, Math.min(lim, used));
+  // N→O and S→O: the oxygen is complete without hydrogens
+  if (!a.charge && ["O", "S", "Se"].includes(a.el) && !used && bonds.some((b) => b.style === "dative" && b.b === a.id)) return 2;
+  return used;
+}
+
+/** Chlorate, perchlorate, periodate and halogen fluorides: a halogen with more bonds, all to O or a halogen. */
+function oxoHalogen(idx: Index, a: Atom, used: number): boolean {
+  return ["Cl", "Br", "I"].includes(a.el) && !a.charge && [3, 5, 7].includes(used) && idx.neighbors(a.id).every((n) => ["O", "F", "Cl", "Br", "*"].includes(n.el) || !!n.label);
 }
 
 const fmtCharge = (c: number) => (c === 0 ? "" : `${Math.abs(c) > 1 ? Math.abs(c) : ""}${c > 0 ? "+" : "−"}`);
@@ -36,10 +76,9 @@ export function atomInfo(idx: Index, a: Atom): AtomInfo {
   }
   if (a.el === "*" || !isElement(a.el)) return { h: 0, problem: null };
   const charge = a.charge ?? 0;
-  const rad = a.radical ?? 0;
   const sum = bondSum(idx, a);
-  const used = Math.round(sum * 2) / 2 + rad;
   const allowed = allowedValences(a.el, charge);
+  const used = usedValence(idx, a, allowed);
   const explicitH = a.hCount;
   if (!allowed || allowed.length === 0) {
     return { h: explicitH ?? 0, problem: null };
@@ -48,9 +87,11 @@ export function atomInfo(idx: Index, a: Atom): AtomInfo {
   if (explicitH !== undefined) {
     const total = used + explicitH;
     const ok = allowed.some((v) => Math.abs(v - total) < 0.01) || (sum % 1 !== 0 && allowed.some((v) => total <= v + 0.5));
+    // a singlet carbene, nitrene or nitrenium ion: two bonds short, with the lone pair drawn and no H
+    const sextet = !explicitH && !!a.lonePairs && ["C", "Si", "N"].includes(a.el) && (charge === 0 || (a.el === "N" && charge === 1)) && total === allowed[0] - 2;
     return {
       h: explicitH,
-      problem: ok || a.noCheck ? null : describe(a, total, allowed, charge),
+      problem: ok || sextet || a.noCheck ? null : describe(a, total, allowed, charge),
     };
   }
   let h = 0;
@@ -60,7 +101,7 @@ export function atomInfo(idx: Index, a: Atom): AtomInfo {
     h = v === undefined ? 0 : Math.max(0, Math.floor(v - used + 0.01));
   }
   if (a.noCheck) return { h, problem: null };
-  if (used > max + 0.51) return { h: 0, problem: describe(a, used, allowed, charge) };
+  if (used > max + 0.51 && !oxoHalogen(idx, a, used)) return { h: 0, problem: describe(a, used, allowed, charge) };
   return { h, problem: null };
 }
 
@@ -69,6 +110,7 @@ function describe(a: Atom, total: number, allowed: number[], charge: number): st
   const v = Number.isInteger(total) ? total : total.toFixed(1);
   const list = allowed.join(" or ");
   let hint = "";
+  if (charge === 0 && a.el === "N" && total === 5) hint = " Nitrogen has no room for five bonds: draw nitro and N-oxide groups with N+ and O−.";
   if (charge === 0 && ["N", "P"].includes(a.el) && total === allowed[0] + 1) hint = " Add a + charge for an ammonium-type atom.";
   if (charge === 0 && ["O", "S"].includes(a.el) && total === allowed[0] + 1) hint = " Add a + charge for an oxonium-type atom.";
   if (a.el === "C" && total === 5) hint = " Carbon cannot have five bonds.";
@@ -111,32 +153,16 @@ export function electronProblem(idx: Index, a: Atom): string | null {
   return null;
 }
 
-/**
- * A linear atom inside a small ring: two double bonds in a row, or a triple bond. The valence adds up,
- * but the ring can't close (the smallest stable ones have 9 and 8 atoms). Arynes are drawn on purpose.
- */
-export function ringStrainProblem(idx: Index, a: Atom): string | null {
-  if (a.label || a.noCheck || (a.el !== "C" && a.el !== "N")) return null;
-  const pi = (idx.adj.get(a.id) ?? []).filter((b) => b.style !== "hbond" && b.order >= 1.5), other = (b: Bond) => (b.a === a.id ? b.b : b.a);
-  const triple = pi.find((b) => b.order === 3);
-  if (triple) {
-    const r = idx.smallestRing(triple, 8);
-    if (!r || r.length > 7) return null;
-    const inRing = new Set(r), ends = [triple.a, triple.b];
-    const aryne = r.length === 6 && ends.every((e) => idx.neighbors(e).some((n) => inRing.has(n.id) && !ends.includes(n.id) && (idx.adj.get(n.id) ?? []).some((b) => b.order === 2 || b.order === 1.5)));
-    return aryne ? null : `${a.el} has a triple bond in a ring of ${r.length}. A triple bond is straight and needs a ring of at least 8.`;
-  }
-  if (pi.length !== 2 || !pi.some((b) => b.order === 2)) return null;
-  const r = idx.smallestRing(pi[0], 9);
-  if (!r || r.length > 8 || !r.includes(other(pi[1]))) return null;
-  return `${a.el} has two double bonds in a row inside a ring of ${r.length}. That makes it straight, so the ring can't close. Make one of them single.`;
+function sense(idx: Index, a: Atom): string | null {
+  const allowed = allowedValences(a.el, a.charge ?? 0), used = usedValence(idx, a, allowed);
+  return senseProblem(idx, a, oxoHalogen(idx, a, used) ? 0 : used, allowed);
 }
 
 /** All valence problems in the document. */
 export function validate(idx: Index): Map<number, string> {
   const out = new Map<number, string>();
   for (const a of idx.doc.atoms) {
-    const p = atomInfo(idx, a).problem ?? electronProblem(idx, a) ?? ringStrainProblem(idx, a);
+    const p = atomInfo(idx, a).problem ?? electronProblem(idx, a) ?? sense(idx, a);
     if (p) out.set(a.id, p);
   }
   // a curved arrow's tail on an atom moves one of its lone pairs (or its unpaired electron)

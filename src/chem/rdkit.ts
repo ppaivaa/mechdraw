@@ -4,10 +4,13 @@ import { Index, addAtom, addBond, clone } from "../model/doc";
 import { fromMolblock, toMolblock, splitSDF, ANGSTROM } from "./molfile";
 import { ABBREVIATIONS } from "./abbreviations";
 import { atomInfo } from "../model/valence";
+import { kekulise } from "../model/kekule";
 import { angleOf } from "../model/geometry";
 
 // RDKit (WebAssembly, bundled with the app) does the chemistry: parsing SMILES and molfiles,
 // 2D layout, sanitisation checks, canonical SMILES and InChI. It loads lazily on first use.
+
+export { kekulise, localiseRings } from "../model/kekule";
 
 let mod: Promise<MainModule> | null = null;
 
@@ -253,80 +256,6 @@ function friendly(msg: string): string {
   return msg;
 }
 
-/** Draw the hybrid bonds of these rings as alternating single and double bonds; single where that can't be done. */
-export function localiseRings(doc: Doc, rings: number[][]): void {
-  const idx = new Index(doc), own = new Set<number>();
-  for (const r of rings) r.forEach((a, i) => { const b = idx.bondBetween(a, r[(i + 1) % r.length]); if (b?.order === 1.5) own.add(b.id); });
-  // other hybrid rings stay as they are and take no part
-  const { doubles, unmatched } = kekulise({ ...doc, bonds: doc.bonds.map((b) => (b.order === 1.5 && !own.has(b.id) ? { ...b, order: 1 } : b)) });
-  for (const b of doc.bonds) if (own.has(b.id)) b.order = !unmatched.length && doubles.has(b.id) ? 2 : 1;
-}
-
-/**
- * Turn hybrid (1.5) bonds into alternating single and double bonds where possible.
- * Returns the bonds to make double and the atoms that could not get one. Atoms that need a
- * double bond: neutral C, two-connected N, N+ and O+; carbanions/cations, NH, O and S don't.
- */
-export function kekulise(doc: Doc, idx = new Index(doc)): { doubles: Set<number>; unmatched: number[] } {
-  const hyb = doc.bonds.filter((b) => b.order === 1.5);
-  const atoms = new Set(hyb.flatMap((b) => [b.a, b.b]));
-  const degree = (id: number) => (idx.adj.get(id) ?? []).filter((b) => b.style !== "hbond" && b.order !== 0).length;
-  const needs = (id: number) => {
-    const a = idx.atom.get(id)!;
-    if (a.label || a.radical) return false;
-    const q = a.charge ?? 0;
-    if (a.el === "C") return q === 0;
-    // neutral two-connected N (pyridine-like), or N+ that a double bond brings to four bonds (pyridinium, imidazolium N+–H)
-    if (a.el === "N" || a.el === "P") return (q === 0 && degree(id) === 2 && !a.hCount) || (q === 1 && (!a.hCount || degree(id) + a.hCount === 3));
-    if (a.el === "O" || a.el === "S" || a.el === "Se") return q === 1;
-    return false;
-  };
-  const need = [...atoms].filter(needs);
-  const needSet = new Set(need);
-  const nb = new Map<number, { atom: number; bond: number }[]>();
-  for (const b of hyb) {
-    if (!needSet.has(b.a) || !needSet.has(b.b)) continue;
-    nb.set(b.a, [...(nb.get(b.a) ?? []), { atom: b.b, bond: b.id }]);
-    nb.set(b.b, [...(nb.get(b.b) ?? []), { atom: b.a, bond: b.id }]);
-  }
-  const mate = new Map<number, number>();
-  const doubles = new Set<number>();
-  const unmatched: number[] = [];
-  // solve each connected π system on its own, so one impossible ring doesn't flag the others
-  const seen = new Set<number>();
-  for (const root of need) {
-    if (seen.has(root)) continue;
-    const comp: number[] = [];
-    const stack = [root];
-    seen.add(root);
-    while (stack.length) {
-      const x = stack.pop()!;
-      comp.push(x);
-      for (const { atom } of nb.get(x) ?? []) if (!seen.has(atom)) { seen.add(atom); stack.push(atom); }
-    }
-    let budget = 200000;
-    // most constrained atoms first
-    const order = [...comp].sort((x, y) => (nb.get(x)?.length ?? 0) - (nb.get(y)?.length ?? 0));
-    const solve = (i: number): boolean => {
-      if (--budget < 0) return false;
-      while (i < order.length && mate.has(order[i])) i++;
-      if (i >= order.length) return true;
-      const a = order[i];
-      for (const { atom, bond } of nb.get(a) ?? []) {
-        if (mate.has(atom)) continue;
-        mate.set(a, atom); mate.set(atom, a); doubles.add(bond);
-        if (solve(i + 1)) return true;
-        mate.delete(a); mate.delete(atom); doubles.delete(bond);
-      }
-      return false;
-    };
-    if (solve(0) || budget < 0) continue;
-    // the whole π system is wrong, not one atom of it
-    unmatched.push(...comp);
-  }
-  return { doubles, unmatched };
-}
-
 /**
  * Atoms RDKit rejects, with a reason: the checks a valence count alone misses, such as
  * aromatic rings that can't be kekulised. Runs on the drawing as is (labels become dummy atoms).
@@ -345,9 +274,10 @@ export async function chemProblems(doc: Doc): Promise<Map<number, string>> {
       let check = doc;
       if (doc.bonds.some((b) => b.order === 1.5 && frag.includes(b.a))) {
         const k = kekulise(doc, idx);
-        const bad = k.unmatched.filter((id) => frag.includes(id));
+        const bad = k.unmatched.filter((id) => frag.includes(id)), needH = k.needH.filter((id) => frag.includes(id));
         if (bad.length) {
-          for (const id of bad) out.set(id, friendly("Can't kekulize"));
+          if (needH.length) for (const id of needH) out.set(id, `This ring works only if ${idx.atom.get(id)!.el} carries an H, as in pyrrole. Type ${idx.atom.get(id)!.el}H on it.`);
+          else for (const id of bad) out.set(id, friendly("Can't kekulize"));
           continue;
         }
         check = clone(doc);
